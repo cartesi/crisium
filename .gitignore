@@ -3,3 +3,5 @@
 .claude/
 *.swp
 *.tmp
+/cache/
+/build/
