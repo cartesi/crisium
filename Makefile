@@ -246,6 +246,24 @@ check-format-lua:
 check-lua:
 	luacheck .
 
+# The tests in two tiers. test, for every commit, runs the Lua checks, the bridge, transaction, proof and
+# player tests, and the smoke demo, in about three minutes. test-end-to-end runs the demo with disputes,
+# with a restart and with a reorg, in about ten minutes, for changes to persistence or the bridge and
+# before releases. Variables given on the command line, such as PRT_TMPDIR, reach each target.
+.PHONY: test test-end-to-end
+test:
+	$(MAKE) prt-image-exec CONTAINER_COMMAND='make check-format-lua check-lua'
+	$(MAKE) test-prt-bridge-unit
+	$(MAKE) test-prt-transactions
+	$(MAKE) test-prt-proofs
+	$(MAKE) test-player
+	$(MAKE) run-prt-bridge PRT_MODE=smoke
+
+test-end-to-end:
+	$(MAKE) run-prt-bridge PRT_MODE=disputes
+	$(MAKE) run-prt-bridge PRT_MODE=disputes PRT_TEST_RESTART=yes
+	$(MAKE) run-prt-bridge PRT_MODE=disputes PRT_TEST_REORG=yes
+
 # Installation assumes only an installed emulator, plus dkjson, LuaSocket and Foundry's cast. The
 # modules go to the Lua path, and the crisium command runs crisium.lua from there.
 PREFIX= /usr

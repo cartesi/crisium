@@ -87,6 +87,8 @@ so an emulator whose uarch changed is tested with the step that matches it.
 
 | Target | Runs |
 | --- | --- |
+| `test` | The Lua checks, the bridge, transaction, proof and player tests, and the smoke demo, for every commit |
+| `test-end-to-end` | The demo with disputes, with a restart and with a reorg, for changes to persistence or the bridge, and before releases |
 | `test-prt-bridge` | The demo with the current sources on the host, with only Anvil in the PRT image |
 | `test-prt-bridge-unit` | The bridge tests |
 | `test-prt-transactions` | The transaction tests, on Anvil |

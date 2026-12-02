@@ -2210,9 +2210,9 @@ if arg[1] then
     -- boundary before or after that input, as the uninterrupted run recorded it. The first clone of
     -- each kind, by input, snapshot, and recovered boundary, then delivers the next input, which must
     -- reach the next recorded boundary. Clones need reflinks, so without them the test fails, or with
-    -- PRT_REQUIRE_REFLINKS=no, is skipped. A
-    -- clone shows what the page cache held, which recovery may rely on only once synced: it trusts
-    -- the epoch machine only when no snapshot remains, which happens after its sync.
+    -- PRT_REQUIRE_REFLINKS=no, is skipped. A clone shows what the page cache held, which recovery may
+    -- rely on only once synced: it trusts the epoch machine only when no snapshot remains, which
+    -- happens after its sync.
     do
         local _ <close>, epoch_directory = new_scope_epoch_directory()
         -- GNU cp clones with --reflink=always, and macOS's own cp with -c. The probe clones a file,
