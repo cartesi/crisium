@@ -1,5 +1,5 @@
 -- Substitute an input filename as it arrives. Replay reads the forged file, while the
--- referee still verifies input inclusion against the original contract inputs.
+-- contracts still verify input inclusion against the original inputs.
 local dishonest_player = require("adversary.dishonest-player")
 
 local function new_forger(dapp_contract, options, epoch_input_offset, forged_path)

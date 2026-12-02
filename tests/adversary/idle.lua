@@ -1,5 +1,5 @@
--- Computes and claims honestly, then leaves, as the idle player of vg-dishonest.lua lets its
--- defense time out. Its claim is the honest claim, which others defend.
+-- Computes and claims honestly, then leaves, letting its defense time out. Its claim is the
+-- honest claim, which others defend.
 local dishonest_player = require("adversary.dishonest-player")
 
 local function new_idle(dapp_contract, options)

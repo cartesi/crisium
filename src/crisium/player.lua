@@ -1,12 +1,11 @@
--- A model of a Permissionless Refereed Tournament (PRT) over an epoch of a Rolling Cartesi
+-- A player of a Permissionless Refereed Tournament (PRT) over an epoch of a Rolling Cartesi
 -- Machine.
 --
--- A referee, standing in for the Dave contracts on the blockchain, resolves a dispute among
--- any number of players over the epoch's history. Where the verification game bisected live,
+-- Dave's contracts resolve a dispute among any number of players over the epoch's history.
 -- PRT has each player commit upfront to a computation hash, the root of a Merkle tree of
 -- machine state hashes sampled along the whole computation, and the dispute bisects the two
 -- computation hashes. Claims are what matter, not players: any player may answer any event concerning
--- any claim, every answer carries its own proof, and the referee takes the first answer that
+-- any claim, every answer carries its own proof, and the contracts take the first answer that
 -- verifies. Unanswered openings are followed by timeout-win and elimination requests.
 --
 -- The dispute has two levels, one per cycle counter. An mcycle claim commits to the machine
@@ -14,8 +13,7 @@
 -- cartesi-machine.lua). When two mcycle claims diverge at a leaf, each side commits to a
 -- uarch claim over that one period, the state hash after every uarch transition of its 2^p
 -- instructions (the uarch cycle computation hash), and the bisection repeats. The uarch leaf it
--- isolates is a single state transition, settled by verifying access logs, exactly as in the
--- verification games.
+-- isolates is a single state transition, settled by verifying access logs.
 --
 -- The player runs its machines through a driver. The durable driver, which the bridge's honest player uses,
 -- keeps the epoch run and dispute on stored machines in an epoch directory, so the player can reopen after a
@@ -88,11 +86,10 @@ end
 -- Geometry
 --
 -- The epoch spans 2^24 inputs of 2^48 mcycles each, and every mcycle expands into 2^20
--- uarch transitions, the same three coordinates as the verification game. The mcycle
--- claim samples the epoch every 2^LOG2_MCYCLES_PER_PERIOD mcycles. The uarch claim expands one mcycle
--- period into its uarch transitions. Each claim is stored bundled: the machine delivers one
--- subtree root per 2^bundle_height leaves, stored at its logical height, and queries
--- below a bundle are answered by opening it.
+-- uarch transitions. The mcycle claim samples the epoch every 2^LOG2_MCYCLES_PER_PERIOD mcycles.
+-- The uarch claim expands one mcycle period into its uarch transitions. Each claim is stored
+-- bundled: the machine delivers one subtree root per 2^bundle_height leaves, stored at its logical
+-- height, and queries below a bundle are answered by opening it.
 ------------------------------------------------------------
 
 local LOG2_BUNDLE_MCYCLE_COUNT = 4
@@ -813,7 +810,7 @@ end
 ------------------------------------------------------------
 -- Event responses
 --
--- The handlers below produce responses to events emitted by the referee. A player follows one
+-- The handlers below produce responses to events the contracts emit. A player follows one
 -- claim lineage: its mcycle claim, and, while that claim's match is suspended in a uarch
 -- tournament, the uarch claim it committed there. Computation requests go to holders
 -- of the relevant claim. Eliminate instructions need no machine and go to every player.
@@ -1102,7 +1099,7 @@ function player_meta.__index:run_to_input_mcycle_offset(
         pair:revert()
     else
         if outputs_frontier and is_rx_accepted(yield_reason) then
-            -- The referee reads the outputs Merkle root from the first word of the tx buffer
+            -- The contracts read the outputs Merkle root from the first word of the tx buffer
             local outputs_merkle_root = machine:read_memory(CMIO_TX_BUFFER_ADDRESS, WORD_SIZE)
             if not flush_pending_outputs(pending_output_hashes, outputs_frontier, outputs_merkle_root) then
                 self:report_anomaly("outputs_merkle_root_mismatch", "at input %d", epoch_input_offset)

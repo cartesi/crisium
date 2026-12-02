@@ -1,4 +1,4 @@
--- Signs transactions with cast for the PRT recipe. The signer owns an exclusive account. Only a player that
+-- Signs transactions with cast. The signer owns an exclusive account. Only a player that
 -- publishes transactions, the deployment, and the demo load this module.
 local json = require("dkjson")
 local cartesi = require("cartesi")

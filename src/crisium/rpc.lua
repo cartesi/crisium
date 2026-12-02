@@ -1,4 +1,4 @@
--- JSON-RPC client for the PRT recipe. Signing lives in signer.lua.
+-- JSON-RPC client. Signing lives in signer.lua.
 local json = require("dkjson")
 local socket = require("socket")
 local evmu = require("cartesi.evmu")

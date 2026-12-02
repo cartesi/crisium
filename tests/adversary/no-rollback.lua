@@ -1,8 +1,8 @@
--- Keeps the state a rejected input left, as the no-rollback player of vg-dishonest.lua ignores the
--- rollback. The machine defines a rejected input as reverted, so the player rewrites each rejecting
--- yield to accept the input. A collector that reached the yield already used the reverted state,
--- so the player rebuilds those hashes from the accepted state. Rebuilding a bundle that ends a collection
--- replays the input from its boundary, a forked server the ephemeral driver's backup machine holds.
+-- Keeps the state a rejected input left, ignoring the rollback. The machine defines a rejected
+-- input as reverted, so the player rewrites each rejecting yield to accept the input. A collector
+-- that reached the yield already used the reverted state, so the player rebuilds those hashes from
+-- the accepted state. Rebuilding a bundle that ends a collection replays the input from its
+-- boundary, a forked server the ephemeral driver's backup machine holds.
 local cartesi = require("cartesi")
 local hash_tree = require("cartesi.hash-tree")
 local prt = require("crisium.player")

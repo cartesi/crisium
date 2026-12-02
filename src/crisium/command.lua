@@ -1,4 +1,4 @@
--- Runs external commands for the PRT recipe, such as cast.
+-- Runs external commands, such as cast.
 local fs = require("cartesi.filesystem")
 
 local M = {}

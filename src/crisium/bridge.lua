@@ -1,4 +1,4 @@
--- Event-driven adapter for the doc/recipes players.
+-- Event-driven adapter between Dave's contracts and a player.
 -- Contracts own pairing, clocks, and results. Claims and prepared proofs survive
 -- observations. The player's transaction journal owns its account's nonces and fees.
 local evmu = require("cartesi.evmu")

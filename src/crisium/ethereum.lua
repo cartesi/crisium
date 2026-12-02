@@ -1,4 +1,4 @@
--- Ethereum encodings at the recipe player's boundary. Computation stays in player.lua.
+-- Ethereum encodings at the player's boundary. Computation stays in player.lua.
 local cartesi = require("cartesi")
 local evmu = require("cartesi.evmu")
 local json = require("dkjson")

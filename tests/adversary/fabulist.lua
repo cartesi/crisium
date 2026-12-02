@@ -1,6 +1,6 @@
--- Posts the honest mcycle claim, as the fabulist of vg-dishonest.lua copies the honest final state
--- hash. In each uarch tournament of that claim, it posts a uarch claim that follows the forger's
--- computation, except for its last leaf, the honest state hash the period ends at.
+-- Posts the honest mcycle claim. In each uarch tournament of that claim, it posts a uarch claim
+-- that follows the forger's computation, except for its last leaf, the honest state hash the
+-- period ends at.
 local cartesi = require("cartesi")
 local fs = require("cartesi.filesystem")
 local hash_tree = require("cartesi.hash-tree")

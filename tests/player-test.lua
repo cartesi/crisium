@@ -241,7 +241,7 @@ local function seed_inputs(player, inputs)
 end
 
 -- Fixtures can seed inputs for replay. Forward builds deliver the seeded files through the
--- referee's event lifecycle.
+-- player's event handlers.
 local function process_epoch(player)
     if player.mcycle_forest then
         return
@@ -1170,7 +1170,7 @@ local function new_synthetic_claim(base_state_hash, lie, fake_state_hash, bundle
     }
 end
 
--- The walk's oracle, copied from the documentation's referee in prt.lua and prtu.lua.
+-- The walk's oracle, a model of the contracts' bisection.
 
 -- The other turn in a two-claim match.
 local function get_other_turn_index(turn_index)
@@ -1250,7 +1250,7 @@ local function validate_seal_response(tournament, match, response)
     }
 end
 
--- Exercise the actual player responses against the referee's synthetic walk.
+-- Exercise the actual player responses against the oracle's synthetic walk.
 local function new_bisection_response(match)
     local tree = match.claims[match.turn_index].tree
     local player = new_test_player()
