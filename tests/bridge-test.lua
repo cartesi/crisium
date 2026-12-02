@@ -1,3 +1,4 @@
+local cartesi = require("cartesi")
 local eth = require("crisium.ethereum")
 local evmu = require("cartesi.evmu")
 local command = require("crisium.command")
@@ -9,9 +10,9 @@ local hash = "0x" .. string.rep("ab", 32)
 
 -- A coordinate splits into input, period and offset, and one past the epoch's range is rejected.
 local input, period, offset =
-    eth.coordinates((evmu.bint(7) << 68) + (evmu.bint(12345) << geometry.uarch_height) + 54321, geometry)
+    bridge.coordinates((evmu.bint(7) << 68) + (evmu.bint(12345) << geometry.uarch_height) + 54321, geometry)
 assert(input == 7 and period == 12345 and offset == 54321)
-assert(not pcall(eth.coordinates, evmu.bint(1) << 92, geometry))
+assert(not pcall(bridge.coordinates, evmu.bint(1) << 92, geometry))
 
 -- crisium refuses a tournament factory whose uarch level strides more than one uarch cycle, since its
 -- claims would not match the factory's.
@@ -25,10 +26,10 @@ local function factory_chain(levels)
         call = function(_, address, data)
             assert(address == "factory")
             if data == "tournamentLevelCount:nil" then
-                return eth.hex(evmu.encode_abi("(uint64)", { #levels + 1 }))
+                return cartesi.tohex(evmu.encode_abi("(uint64)", { #levels + 1 }))
             end
             local level = levels[assert(tonumber(data:match("^tournamentParameters:(%d+)$")))]
-            return eth.hex(evmu.encode_abi("(uint64,uint64,uint64,uint64,uint64,uint64)", {
+            return cartesi.tohex(evmu.encode_abi("(uint64,uint64,uint64,uint64,uint64,uint64)", {
                 #levels + 1,
                 level.log2step,
                 level.height,
@@ -791,7 +792,7 @@ local function accumulating(policy, first_input_block, input_directory)
         return item
     end
     local function input_event(index)
-        return { name = "InputAdded", appContract = "app", index = index, input = eth.hex(tostring(index)) }
+        return { name = "InputAdded", appContract = "app", index = index, input = cartesi.tohex(tostring(index)) }
     end
     local function seal_event()
         return {
@@ -841,7 +842,7 @@ do
         relaunched_append("inputbox", 0, relaunched_input_event(3))
         local second = relaunched_input_event(4)
         if changed then
-            second.input = eth.hex("changed")
+            second.input = cartesi.tohex("changed")
         end
         relaunched_append("inputbox", 1, second)
         local polled, poll_failure = pcall(relaunched.poll, relaunched)
@@ -1054,7 +1055,6 @@ end
 -- epoch and is not delivered, and a seal that takes it is refused. Delivering that many inputs is
 -- infeasible, so the delivered inputs start one short of the limit.
 for _, past_limit in ipairs({ false, true }) do
-    local cartesi = require("cartesi")
     local limit = 1 << cartesi.ROLLUP_LOG2_MAX_ADVANCE_STATES_PER_EPOCH
     local session, _, append, input_event, seal_event = accumulating()
     local delivered = {}
@@ -1126,7 +1126,7 @@ do
     local pending = append("inputbox", 0, input_event(3))
     session:poll()
     assert(#calls == 0)
-    pending.event.input = eth.hex("replacement")
+    pending.event.input = cartesi.tohex("replacement")
     session.chain.tip = 4
     session:poll()
     assert(#calls == 0)
@@ -1271,7 +1271,6 @@ end
 
 -- A claim whose every leaf is the same state hash.
 local function repeated_claim(state_hash, height)
-    local cartesi = require("cartesi")
     local root, siblings = state_hash, {}
     for i = 1, height do
         siblings[i] = root
@@ -1295,11 +1294,10 @@ end
 -- claim to the new descriptor, retain the old computation, and revalidate
 -- contested final states even when returning to a previously computed period.
 do
-    local cartesi = require("cartesi")
     local builds = 0
     local player = { event_handler = {}, geometry = geometry }
     local parent_response = repeated_claim(cartesi.keccak256("parent"), geometry.mcycle_height)
-    local parent_claim = eth.claim(parent_response, geometry.mcycle_height)
+    local parent_claim = bridge.encode_claim(parent_response, geometry.mcycle_height)
     function player.event_handler.commit_mcycle_claim()
         return parent_response
     end
@@ -1342,7 +1340,7 @@ do
         creation = {
             one = parent_claim.root,
             two = "other",
-            contestedFinalStateOne = eth.hex(cartesi.keccak256("1")),
+            contestedFinalStateOne = cartesi.tohex(cartesi.keccak256("1")),
             contestedFinalStateTwo = hash,
             log = { blockHash = "child1", logIndex = "0x0" },
         },
@@ -1387,7 +1385,7 @@ do
     )
     assert(builds == 1 and original.final_state == child.creation.contestedFinalStateOne)
     child.descriptor.baseCycle = evmu.bint(2) << geometry.uarch_height
-    child.creation.contestedFinalStateOne = eth.hex(cartesi.keccak256("2"))
+    child.creation.contestedFinalStateOne = cartesi.tohex(cartesi.keccak256("2"))
     child.creation.log.blockHash = "child2"
     child.bond = 17
     client:update_claims(view)
@@ -1418,7 +1416,7 @@ do
     -- Claim execution can outlive the joining window. Refresh must observe
     -- again before scheduling or deciding that pending work needs cancellation.
     child.descriptor.baseCycle = evmu.bint(3) << geometry.uarch_height
-    child.creation.contestedFinalStateOne = eth.hex(cartesi.keccak256("3"))
+    child.creation.contestedFinalStateOne = cartesi.tohex(cartesi.keccak256("3"))
     local observations = 0
     function client.observe()
         observations = observations + 1
@@ -1437,11 +1435,10 @@ end
 -- A restarted bridge binds its claims from the chain. After the joining windows close, a fresh bridge
 -- binds the root and child claims its signer joined, and binds nothing for another signer's joins.
 do
-    local cartesi = require("cartesi")
     local mcycle_response = repeated_claim(cartesi.keccak256("final"), geometry.mcycle_height)
     local uarch_response = repeated_claim(cartesi.keccak256("period"), geometry.uarch_height)
-    local root_claim = eth.claim(mcycle_response, geometry.mcycle_height)
-    local child_claim = eth.claim(uarch_response, geometry.uarch_height)
+    local root_claim = bridge.encode_claim(mcycle_response, geometry.mcycle_height)
+    local child_claim = bridge.encode_claim(uarch_response, geometry.uarch_height)
     local function new_view(submitter, root_joined, child_joined)
         local parent = {
             address = "root",
@@ -1858,7 +1855,7 @@ do
     -- Staging is compared with the local final state and the root in the machine's outputs proof.
     -- Acceptance requires an explicit match, whether or not the local claim joined the tournament.
     local outputs = cartesi.keccak256("outputs")
-    local other_hash = eth.hex(cartesi.keccak256("other result"))
+    local other_hash = cartesi.tohex(cartesi.keccak256("other result"))
     local function staged_view(state_hash, outputs_merkle_root, block_hash)
         local view = new_view("bob")
         view.ready = true
@@ -1887,7 +1884,8 @@ do
     for _, sentinel in ipairs({ false, true }) do
         for _, changed in ipairs({ "neither", "state", "outputs", "both" }) do
             local state_hash = (changed == "state" or changed == "both") and other_hash or root_claim.final_state
-            local outputs_merkle_root = (changed == "outputs" or changed == "both") and other_hash or eth.hex(outputs)
+            local outputs_merkle_root = (changed == "outputs" or changed == "both") and other_hash
+                or cartesi.tohex(outputs)
             local view = staged_view(state_hash, outputs_merkle_root, "staging")
             local checker = staged_client(sentinel)
             assert(not acceptance(checker, view), "acceptance scheduled before comparing the staged result")
@@ -1901,7 +1899,12 @@ do
                 local anomaly = checker.player.reports[1]
                 assert(anomaly.kind == "staged_tournament_result_mismatch")
                 assert(anomaly.message:find("at epoch 7:", 1, true))
-                for _, value in ipairs({ state_hash, outputs_merkle_root, root_claim.final_state, eth.hex(outputs) }) do
+                for _, value in ipairs({
+                    state_hash,
+                    outputs_merkle_root,
+                    root_claim.final_state,
+                    cartesi.tohex(outputs),
+                }) do
                     assert(anomaly.message:find(value, 1, true), "staging report omitted a compared hash")
                 end
             end
@@ -1917,10 +1920,10 @@ do
         end
 
         local checker = staged_client(sentinel)
-        local good = staged_view(root_claim.final_state, eth.hex(outputs), "good")
+        local good = staged_view(root_claim.final_state, cartesi.tohex(outputs), "good")
         checker:update_claims(good)
         assert(acceptance(checker, good))
-        local bad = staged_view(other_hash, eth.hex(outputs), "bad")
+        local bad = staged_view(other_hash, cartesi.tohex(outputs), "bad")
         checker:update_claims(bad)
         checker:update_claims(bad)
         assert(not acceptance(checker, bad) and #checker.player.reports == 1, "reorg retained acceptance")
@@ -1950,11 +1953,11 @@ do
     -- pending acceptance becomes obsolete when a replacement staging event disagrees with local execution.
     do
         local checker = staged_client(false)
-        local view = staged_view(root_claim.final_state, eth.hex(outputs), "good")
+        local view = staged_view(root_claim.final_state, cartesi.tohex(outputs), "good")
         checker:update_claims(view)
         local job = assert(acceptance(checker, view))
         checker.prepared[job.key] = { signer = checker.signer, to = "consensus", data = "accept" }
-        local replacement = staged_view(other_hash, eth.hex(outputs), "bad")
+        local replacement = staged_view(other_hash, cartesi.tohex(outputs), "bad")
         function checker.observe()
             return replacement
         end
@@ -2034,7 +2037,6 @@ do
             return submissions
         end
     end
-    local cartesi = require("cartesi")
     local machine <close> = cartesi.machine({ ram = { length = 4096 } })
     machine:write_reg("iflags_Y", 1)
     machine:write_reg(
@@ -2054,7 +2056,7 @@ do
         response[name .. "_data"] = machine:read_memory(address, word_size)
         response[name .. "_proof"] = machine:get_proof(address, cartesi.HASH_TREE_LOG2_WORD_SIZE)
     end
-    local final_state = eth.hex(machine:get_root_hash())
+    local final_state = cartesi.tohex(machine:get_root_hash())
     for _, valid in ipairs({ false, true }) do
         -- A genuine proof offered against a different winning state must still be rejected.
         for _ = 1, 2 do -- A fresh bridge reports again after restart.
@@ -2459,7 +2461,7 @@ do
                 local name, arguments = data.name, data.arguments
                 if name == "getNumberOfSentries" then
                     assert(#arguments == 0)
-                    return eth.hex(evmu.encode_abi("(uint256)", { #state.addresses }))
+                    return cartesi.tohex(evmu.encode_abi("(uint256)", { #state.addresses }))
                 elseif name == "hasSentryClaimedInEpoch" then
                     assert(arguments[1] == monitored_epoch, "epoch was narrowed to a Lua integer")
                     local id = arguments[2]
@@ -2467,10 +2469,10 @@ do
                     if state.fail and id == 2 then
                         return nil, "sentry read failed"
                     end
-                    return eth.hex(evmu.encode_abi("(bool)", { state.votes[id] or false }))
+                    return cartesi.tohex(evmu.encode_abi("(bool)", { state.votes[id] or false }))
                 end
                 assert(name == "getSentryById")
-                return eth.hex(evmu.encode_abi("(address)", { assert(state.addresses[arguments[1]]) }))
+                return cartesi.tohex(evmu.encode_abi("(address)", { assert(state.addresses[arguments[1]]) }))
             end,
         }
         local monitor = bridge.new_sentinel({

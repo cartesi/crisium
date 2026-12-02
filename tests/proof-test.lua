@@ -11,6 +11,7 @@ local json = require("dkjson")
 local rpc_client = require("crisium.rpc")
 local signing = require("crisium.signer")
 local prt = require("crisium.player")
+local bridge = require("crisium.bridge")
 local durable_driver = require("crisium.durable-driver")
 local deploy = require("deploy")
 
@@ -28,15 +29,17 @@ local function check(chain, transition, provider, player, paths, directory)
         local cycle = (evmu.bint(input) << 68) + (evmu.bint(period) << 30) + offset
         local response = player.event_handler.prove_state_transition(player, input, period, offset)
         local first = (response.send_cmio_log or response.step_log).accesses[1]
-        local before = eth.hex(hash_tree.roll_hash_up_tree({
+        local before_hash = hash_tree.roll_hash_up_tree({
             log2_root_size = 64,
             log2_target_size = math.max(first.log2_size, cartesi.HASH_TREE_LOG2_WORD_SIZE),
             target_address = first.address,
             sibling_hashes = first.sibling_hashes,
-        }, first.read_hash))
+        }, first.read_hash)
+        local before = cartesi.tohex(before_hash)
         local input_data = paths[input + 1] and fs.read_file(paths[input + 1])
-        local expected = eth.verify_transition(response, cycle, input_data, before)
-        local proof = eth.transition_proof(response, cycle, input_data)
+        local expected =
+            cartesi.tohex(prt.validate_state_transition_response(input_data, before_hash, period, offset, response))
+        local proof = bridge.transition_proof(response, cycle, input_data)
         local function call(candidate)
             return chain:call(
                 transition,
@@ -53,7 +56,7 @@ local function check(chain, transition, provider, player, paths, directory)
             cycle = tostring(cycle),
             before = before,
             after = obtained,
-            proof_bytes = #assert(eth.raw(proof)),
+            proof_bytes = #cartesi.fromhex(proof),
         }
     end
     local file <close> = assert(io.open((directory or ".") .. "/proof-vectors.json", "w"))
@@ -106,14 +109,14 @@ assert(creation, "root tournament creation missing")
 for _, directory in ipairs({ "epoch-0", "epoch-1", "epoch-2" }) do
     fs.create_directory(directory)
 end
-local bootstrap <close> = prt.new_player({ initial_state_hash = assert(eth.raw(initial_hash)), geometry = geometry }, {
+local bootstrap <close> = prt.new_player({ initial_state_hash = cartesi.fromhex(initial_hash), geometry = geometry }, {
     driver = durable_driver,
     label = "bootstrap",
     epoch_directory = "epoch-0",
     checkpoint_directory = "checkpoint-1",
 })
 bootstrap.event_handler.epoch_sealed(bootstrap, 0)
-local claim = eth.claim(bootstrap.event_handler.commit_mcycle_claim(bootstrap), geometry.mcycle_height)
+local claim = bridge.encode_claim(bootstrap.event_handler.commit_mcycle_claim(bootstrap), geometry.mcycle_height)
 send(claimant, creation.tournament, "joinTournament", {
     claim.final_state,
     claim.proof,
@@ -121,14 +124,14 @@ send(claimant, creation.tournament, "joinTournament", {
     claim.children[2],
 }, tostring(creation.bondValue))
 for _, expression in ipairs({ "6*2^1024 + 3*2^512", "invalid input", "2^2048" }) do
-    send(deployment.deployer, deployment.input_box, "addInput", { deployment.app, eth.hex(expression .. "\n") })
+    send(deployment.deployer, deployment.input_box, "addInput", { deployment.app, cartesi.tohex(expression .. "\n") })
 end
 -- The lone claim wins once the root's joining window closes. Accepting it seals epoch 1.
 mine_to(eth.small(creation.descriptor.startInstant) + eth.small(creation.descriptor.allowance))
 local outputs_proof = bootstrap.event_handler.prove_outputs_merkle_root(bootstrap)
 send(claimant, consensus, "stageTournamentResult", {
     sealed[1].epochNumber,
-    eth.validity_proof(outputs_proof, claim.final_state),
+    bridge.validity_proof(outputs_proof, claim.final_state),
 })
 mine_to(chain:head() + deployment.staging_period)
 send(claimant, consensus, "acceptStagedTournamentResult", { sealed[1].epochNumber })
@@ -151,7 +154,7 @@ for _, event in ipairs(get_events(deployment.input_box, "InputAdded")) do
     if event.appContract == deployment.app then
         local index = eth.small(event.index)
         paths[index + 1] = "input-" .. index .. ".bin"
-        fs.write_file(assert(eth.raw(event.input)), paths[index + 1])
+        fs.write_file(cartesi.fromhex(event.input), paths[index + 1])
         player.event_handler.input_added(player, index, paths[index + 1])
     end
 end

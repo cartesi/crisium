@@ -50,15 +50,15 @@ into player requests and transactions.
 | [crisium.lua](../src/crisium.lua) | One player process. Discover the deployment from the application and follow its epochs |
 | [crisium-avert.sh](../src/crisium-avert.sh) | Relaunch a player whenever it exits |
 | [epoch.lua](../src/crisium/epoch.lua) | The epoch listener. Deliver the inputs and the seal, then start the dispute bridge |
-| [bridge.lua](../src/crisium/bridge.lua) | The dispute bridge. Observe the dispute, derive calls, ask the player, and submit |
+| [bridge.lua](../src/crisium/bridge.lua) | The dispute bridge. Observe the dispute, derive calls, ask the player, encode its answers in Dave's formats, and submit |
 | [log-history.lua](../src/crisium/log-history.lua) | Fetch logs incrementally, in pages, and drop the ones a reorg replaced |
 | [transactions.lua](../src/crisium/transactions.lua) | Journal signed transactions, reconcile nonces, and replace pending ones within fee limits |
-| [ethereum.lua](../src/crisium/ethereum.lua) | Decode events, encode calls, translate coordinates, and serialize proofs |
+| [ethereum.lua](../src/crisium/ethereum.lua) | Load contract artifacts, decode events, encode calls, and encode signed transactions |
 | [rpc.lua](../src/crisium/rpc.lua) | JSON-RPC over a persistent HTTP connection |
 | [signer.lua](../src/crisium/signer.lua) | Sign and check transactions with `cast`, for a player that publishes them |
 | [command.lua](../src/crisium/command.lua) | Run external commands such as `cast` |
 | [websocket.lua](../src/crisium/websocket.lua) | Subscribe to new block headers over WebSocket |
-| [player.lua](../src/crisium/player.lua) | The player. Execute inputs, build claims and proofs, keep each epoch's state through a driver, and store checkpoints |
+| [player.lua](../src/crisium/player.lua) | The player. Execute inputs, build claims and proofs, validate proofs natively, keep each epoch's state through a driver, and store checkpoints |
 | [durable-driver.lua](../src/crisium/durable-driver.lua) | Stored machines and durable files, so the player reopens after a crash |
 | [ephemeral-driver.lua](../src/crisium/ephemeral-driver.lua) | Forked machines in memory, with every persistence step a no-op |
 
@@ -309,8 +309,8 @@ the tip changes, so one reverting call cannot block the others.
 ## Proofs
 
 The bridge calls the player's handlers for claims, node openings, divergence
-seals, transition proofs, and outputs Merkle root proofs, and `ethereum.lua`
-converts their results into ABI arguments. `CartesiStateTransition` interprets a
+seals, transition proofs, and outputs Merkle root proofs, and converts their
+results into the arguments of Dave's contracts. `CartesiStateTransition` interprets a
 leaf coordinate as one transition, with `agreeState` as its predecessor, and the
 witness carries the player's logs in the order the verifier consumes them.
 
@@ -331,8 +331,9 @@ without padding, and the whole witness is `winLeafMatch`'s bytes argument. The
 verifier rejects trailing and truncated data, and input bytes supplied for an
 absent input.
 
-Every transition proof also runs through the native verifier, against the
-emitted agreed state and the `InputBox` bytes, and the bridge requires the
+Every transition proof also runs through the native verifier, the player's
+`validate_state_transition_response`, against the emitted agreed state and the
+`InputBox` bytes, and the bridge requires the
 result to agree with an `eth_call` pinned to the observed block. An invalid
 witness is remembered for that event and never broadcast. A later revert against
 the current state can instead mean someone else already answered, so it is not

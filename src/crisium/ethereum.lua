@@ -1,33 +1,17 @@
--- Ethereum encodings at the player's boundary. Computation stays in player.lua.
+-- Ethereum encodings: contract artifacts and their ABI, ABI integers as Lua integers, and the RLP
+-- encoding of signed transactions. Dave's contract formats are in bridge.lua.
 local cartesi = require("cartesi")
 local evmu = require("cartesi.evmu")
 local json = require("dkjson")
 local fs = require("cartesi.filesystem")
-local hash_tree = require("cartesi.hash-tree")
-local util = require("cartesi.util")
-local M = { zero = "0x" .. string.rep("00", 32) }
-M.hex, M.raw = evmu.encode_hex, evmu.decode_hex
+-- The zero bytes32, as the ABI decodes it.
+local M = { zero = cartesi.tohex(string.rep("\0", 32)) }
 
+-- An ABI integer as a Lua integer, which bint.tointeger does not range-check.
 function M.small(value)
     local n = evmu.bint(value)
     assert(n >= 0 and n < evmu.bint(1) << 63, "coordinate does not fit a Lua integer")
     return evmu.bint.tointeger(n)
-end
-
-function M.coordinates(cycle, geometry)
-    cycle = evmu.bint(cycle)
-    assert(cycle >= 0 and cycle < evmu.bint(1) << 92, "cycle outside epoch")
-    local offset_bits = geometry.uarch_height
-    return M.small(cycle >> 68),
-        M.small((cycle >> offset_bits) & ((evmu.bint(1) << (68 - offset_bits)) - 1)),
-        M.small(cycle & ((evmu.bint(1) << offset_bits) - 1))
-end
-
--- Input-relative mcycle and uarch cycle, which fix the transition's shape for any geometry.
-local function input_position(cycle)
-    cycle = evmu.bint(cycle)
-    assert(cycle >= 0 and cycle < evmu.bint(1) << 92, "cycle outside epoch")
-    return M.small((cycle >> 20) & ((evmu.bint(1) << 48) - 1)), M.small(cycle & ((evmu.bint(1) << 20) - 1))
 end
 
 local function type_spec(parameter, names)
@@ -61,7 +45,7 @@ function M.abi(artifacts)
                 end
                 local signature = entry.name .. "(" .. table.concat(types, ",") .. ")"
                 if entry.type == "event" then
-                    self.events[M.hex(cartesi.keccak256(signature))] = entry
+                    self.events[cartesi.tohex(cartesi.keccak256(signature))] = entry
                 else
                     assert(
                         not self.functions[entry.name] or self.functions[entry.name] == signature,
@@ -90,7 +74,8 @@ function abi_methods:topics(name, ...)
     local topics = { signature_topic }
     for _, input in ipairs(entry.inputs) do
         if input.indexed and #topics <= values.n then
-            topics[#topics + 1] = M.hex(evmu.encode_abi("(" .. type_spec(input, false) .. ")", { values[#topics] }))
+            topics[#topics + 1] =
+                cartesi.tohex(evmu.encode_abi("(" .. type_spec(input, false) .. ")", { values[#topics] }))
         end
     end
     assert(#topics == values.n + 1, "event has fewer indexed inputs than values: " .. name)
@@ -112,151 +97,17 @@ function abi_methods:event(log)
             types[#types + 1] = type_spec(input, true)
         end
     end
-    local value = evmu.decode_abi("(" .. table.concat(types, ",") .. ")", assert(M.raw(log.data)))
+    local value = evmu.decode_abi("(" .. table.concat(types, ",") .. ")", cartesi.fromhex(log.data))
     local topic = 2
     for _, input in ipairs(entry.inputs) do
         if input.indexed then
-            local decoded = evmu.decode_abi("(" .. type_spec(input, true) .. ")", assert(M.raw(log.topics[topic])))
+            local decoded = evmu.decode_abi("(" .. type_spec(input, true) .. ")", cartesi.fromhex(log.topics[topic]))
             value[input.name] = decoded[1]
             topic = topic + 1
         end
     end
     value.name, value.address, value.log = entry.name, log.address, log
     return value
-end
-
-function M.siblings(proof)
-    local result = {}
-    for i, hash in ipairs(proof.sibling_hashes) do
-        result[i] = M.hex(hash)
-    end
-    return result
-end
-
-function M.claim(response, height)
-    local proof = response.final_state_hash_proof
-    local root = cartesi.keccak256(response.computation_hash_left, response.computation_hash_right)
-    assert(proof.root_hash == root and proof.log2_root_size == height)
-    assert(proof.target_address == (1 << height) - 1 and proof.log2_target_size == 0)
-    hash_tree.verify_slice(proof)
-    return {
-        root = M.hex(root),
-        final_state = M.hex(proof.target_hash),
-        children = { M.hex(response.computation_hash_left), M.hex(response.computation_hash_right) },
-        proof = M.siblings(proof),
-    }
-end
-
-local function append_log(parts, log)
-    for _, access in ipairs(log.accesses) do
-        if access.log2_size == 3 then
-            -- An eight-byte access authenticates the containing 32-byte leaf.
-            -- AccessLogs.readWord/writeWord select the word within that leaf.
-            assert(access.read and #access.read == 32, "word access lacks its Merkle leaf")
-            parts[#parts + 1] = access.read
-        elseif access.type == "read" then
-            assert(access.read and #access.read == 32, "region read is not a bytes32")
-            parts[#parts + 1] = access.read
-            parts[#parts + 1] = assert(access.read_hash)
-        else
-            parts[#parts + 1] = assert(access.read_hash)
-        end
-        for _, sibling in ipairs(access.sibling_hashes) do
-            parts[#parts + 1] = sibling
-        end
-    end
-end
-
-function M.transition_proof(response, cycle, input_data)
-    local mcycle, ucycle = input_position(cycle)
-    assert((response.reset_uarch_log ~= nil) == (ucycle == (1 << 20) - 1), "transition has the wrong reset shape")
-    local parts = {}
-    if mcycle == 0 and ucycle == 0 then
-        parts[1] = string.pack(">I8", input_data and #input_data or 0) .. (input_data or "")
-        assert((response.send_cmio_log ~= nil) == (input_data ~= nil), "wrong input-delivery proof")
-    else
-        assert(not response.send_cmio_log, "unexpected input-delivery proof")
-    end
-    if response.send_cmio_log then
-        append_log(parts, response.send_cmio_log)
-    end
-    append_log(parts, assert(response.step_log))
-    if response.reset_uarch_log then
-        assert(ucycle == (1 << 20) - 1, "reset outside instruction boundary")
-        append_log(parts, response.reset_uarch_log)
-    end
-    return M.hex(table.concat(parts))
-end
-
--- An independent native verifier checks the encoding seam against Solidity.
--- The caller supplies InputBox bytes, never a player's private input file.
-function M.verify_transition(response, cycle, input_data, before)
-    local mcycle, ucycle = input_position(cycle)
-    local root = assert(M.raw(before))
-    if mcycle == 0 and ucycle == 0 and input_data ~= nil then
-        root = cartesi.machine:verify_send_cmio_response(
-            cartesi.HTIF_YIELD_REASON_ADVANCE_STATE,
-            input_data,
-            root,
-            response.send_cmio_log,
-            root
-        )
-    end
-    root = cartesi.machine:verify_step_uarch(root, response.step_log)
-    if ucycle == (1 << 20) - 1 then
-        root = cartesi.machine:verify_reset_uarch(root, response.reset_uarch_log)
-    end
-    return M.hex(root)
-end
-
-local WORD_SIZE = 1 << cartesi.HASH_TREE_LOG2_WORD_SIZE
-local WORD_MASK = WORD_SIZE - 1
-local IFLAGS_Y_ADDRESS = cartesi.machine:get_reg_address("iflags_Y")
-local HTIF_TOHOST_ADDRESS = cartesi.machine:get_reg_address("htif_tohost")
-local CMIO_TX_BUFFER_ADDRESS = cartesi.AR_CMIO_TX_BUFFER_START
-
--- Authenticates the complete data at one expected machine-tree location. Its size follows the
--- proof, while this protocol requires every machine-validity target to be exactly one word.
-local function verify_machine_word(data, proof, address, final_state_hash)
-    assert(proof.root_hash == final_state_hash, "machine word proof root mismatch")
-    assert(proof.log2_root_size == cartesi.HASH_TREE_LOG2_ROOT_SIZE, "machine word proof not whole-machine")
-    assert(proof.target_address == (address & ~WORD_MASK), "machine word proof address mismatch")
-    assert(proof.log2_target_size == cartesi.HASH_TREE_LOG2_WORD_SIZE, "machine word proof target not a word")
-    assert(#data == 1 << proof.log2_target_size, "machine word data not a word")
-    assert(hash_tree.get_data_root_hash(data, proof.log2_target_size) == proof.target_hash, "word data hash mismatch")
-    hash_tree.verify_slice(proof)
-end
-
--- Reads a little-endian 64-bit integer at a zero-based byte offset.
-local function get_uint64(data, offset)
-    return string.unpack("<I8", data, 1 + offset)
-end
-
--- Establishes that the settled machine is yielded manually with RX_ACCEPTED, then returns the
--- outputs Merkle root authenticated at its tx-buffer word, matching Dave's machine validity proof.
-local function validate_outputs_merkle_root_response(result, final_state_hash)
-    verify_machine_word(result.iflags_y_data, result.iflags_y_proof, IFLAGS_Y_ADDRESS, final_state_hash)
-    assert(get_uint64(result.iflags_y_data, IFLAGS_Y_ADDRESS & WORD_MASK) ~= 0, "final state not yielded")
-
-    verify_machine_word(result.htif_tohost_data, result.htif_tohost_proof, HTIF_TOHOST_ADDRESS, final_state_hash)
-    local htif_tohost = get_uint64(result.htif_tohost_data, HTIF_TOHOST_ADDRESS & WORD_MASK)
-    local dev, cmd, reason = util.decode_htif_tohost(htif_tohost)
-    assert(dev == cartesi.HTIF_DEV_YIELD, "tohost not a yield")
-    assert(cmd == cartesi.HTIF_YIELD_CMD_MANUAL, "yield not manual")
-    assert(reason == cartesi.HTIF_YIELD_MANUAL_REASON_RX_ACCEPTED, "yield reason not rx-accepted")
-
-    verify_machine_word(result.tx_buffer_data, result.tx_buffer_proof, CMIO_TX_BUFFER_ADDRESS, final_state_hash)
-    return result.tx_buffer_data
-end
-
-function M.validity_proof(response, final_state)
-    validate_outputs_merkle_root_response(response, assert(M.raw(final_state)))
-    local result = {}
-    for i, name in ipairs({ "iflags_y", "htif_tohost", "tx_buffer" }) do
-        local data, proof = response[name .. "_data"], response[name .. "_proof"]
-        result[i] = { M.hex(data), M.siblings(proof) }
-    end
-    return result
 end
 
 -- Ethereum's RLP serialization. A string is a byte string and a table is a list of items, so it needs no

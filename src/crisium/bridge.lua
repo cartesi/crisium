@@ -7,10 +7,102 @@ local rpc_client = require("crisium.rpc")
 local log_history = require("crisium.log-history")
 local cartesi = require("cartesi")
 local fs = require("cartesi.filesystem")
+local hash_tree = require("cartesi.hash-tree")
 local util = require("cartesi.util")
 local prt = require("crisium.player")
 local M = {}
 local methods = {}
+
+-- Dave's contract formats. A Dave meta-cycle is a 92-bit integer. It splits into the input, the
+-- period within the input, and the offset within the period that the player's handlers take.
+local function coordinates(cycle, geometry)
+    cycle = evmu.bint(cycle)
+    assert(cycle >= 0 and cycle < evmu.bint(1) << 92, "cycle outside epoch")
+    local offset_bits = geometry.uarch_height
+    return eth.small(cycle >> 68),
+        eth.small((cycle >> offset_bits) & ((evmu.bint(1) << (68 - offset_bits)) - 1)),
+        eth.small(cycle & ((evmu.bint(1) << offset_bits) - 1))
+end
+
+-- Input-relative mcycle and uarch cycle, which fix the transition's shape for any geometry.
+local function input_position(cycle)
+    cycle = evmu.bint(cycle)
+    assert(cycle >= 0 and cycle < evmu.bint(1) << 92, "cycle outside epoch")
+    return eth.small((cycle >> 20) & ((evmu.bint(1) << 48) - 1)), eth.small(cycle & ((evmu.bint(1) << 20) - 1))
+end
+
+local function siblings(proof)
+    local result = {}
+    for i, hash in ipairs(proof.sibling_hashes) do
+        result[i] = cartesi.tohex(hash)
+    end
+    return result
+end
+
+local function encode_claim(response, height)
+    local proof = response.final_state_hash_proof
+    local root = cartesi.keccak256(response.computation_hash_left, response.computation_hash_right)
+    assert(proof.root_hash == root and proof.log2_root_size == height)
+    assert(proof.target_address == (1 << height) - 1 and proof.log2_target_size == 0)
+    hash_tree.verify_slice(proof)
+    return {
+        root = cartesi.tohex(root),
+        final_state = cartesi.tohex(proof.target_hash),
+        children = { cartesi.tohex(response.computation_hash_left), cartesi.tohex(response.computation_hash_right) },
+        proof = siblings(proof),
+    }
+end
+
+local function append_log(parts, log)
+    for _, access in ipairs(log.accesses) do
+        if access.log2_size == 3 then
+            -- An eight-byte access authenticates the containing 32-byte leaf.
+            -- AccessLogs.readWord/writeWord select the word within that leaf.
+            assert(access.read and #access.read == 32, "word access lacks its Merkle leaf")
+            parts[#parts + 1] = access.read
+        elseif access.type == "read" then
+            assert(access.read and #access.read == 32, "region read is not a bytes32")
+            parts[#parts + 1] = access.read
+            parts[#parts + 1] = assert(access.read_hash)
+        else
+            parts[#parts + 1] = assert(access.read_hash)
+        end
+        for _, sibling in ipairs(access.sibling_hashes) do
+            parts[#parts + 1] = sibling
+        end
+    end
+end
+
+local function transition_proof(response, cycle, input_data)
+    local mcycle, ucycle = input_position(cycle)
+    assert((response.reset_uarch_log ~= nil) == (ucycle == (1 << 20) - 1), "transition has the wrong reset shape")
+    local parts = {}
+    if mcycle == 0 and ucycle == 0 then
+        parts[1] = string.pack(">I8", input_data and #input_data or 0) .. (input_data or "")
+        assert((response.send_cmio_log ~= nil) == (input_data ~= nil), "wrong input-delivery proof")
+    else
+        assert(not response.send_cmio_log, "unexpected input-delivery proof")
+    end
+    if response.send_cmio_log then
+        append_log(parts, response.send_cmio_log)
+    end
+    append_log(parts, assert(response.step_log))
+    if response.reset_uarch_log then
+        assert(ucycle == (1 << 20) - 1, "reset outside instruction boundary")
+        append_log(parts, response.reset_uarch_log)
+    end
+    return cartesi.tohex(table.concat(parts))
+end
+
+local function validity_proof(response, final_state)
+    prt.validate_outputs_merkle_root_response(response, cartesi.fromhex(final_state))
+    local result = {}
+    for i, name in ipairs({ "iflags_y", "htif_tohost", "tx_buffer" }) do
+        local data, proof = response[name .. "_data"], response[name .. "_proof"]
+        result[i] = { cartesi.tohex(data), siblings(proof) }
+    end
+    return result
+end
 
 local function event_key(event)
     return log_history.key(event.log)
@@ -41,7 +133,7 @@ local function missing_sentry_claims(self, hash)
     local block = { blockHash = hash, requireCanonical = true }
     local function view(name, arguments, types)
         local result = assert(self.chain:call(self.consensus, self.abi:calldata(name, arguments), block))
-        return evmu.decode_abi(types, assert(eth.raw(result)))[1]
+        return evmu.decode_abi(types, cartesi.fromhex(result))[1]
     end
     local missing = {}
     for id = 1, eth.small(view("getNumberOfSentries", {}, "(uint256)")) do
@@ -254,7 +346,7 @@ local function build_claim(self, context)
                 and eth.small(descriptor.level) == 1,
             "child does not match the factory geometry"
         )
-        local input, period, offset = eth.coordinates(descriptor.baseCycle, geometry)
+        local input, period, offset = coordinates(descriptor.baseCycle, geometry)
         assert(offset == 0, "child starts inside a period")
         if not claim then
             response = payload(self, self.player.event_handler.commit_uarch_claim(self.player, input, period))
@@ -263,7 +355,7 @@ local function build_claim(self, context)
             end
         end
     end
-    claim = claim or eth.claim(response, height)
+    claim = claim or encode_claim(response, height)
     if context.parent then
         local event = context.creation
         assert(
@@ -304,7 +396,7 @@ local function check_staged_result(self, staged, claim)
         return nil
     end
     local response = payload(self, self.player.event_handler.prove_outputs_merkle_root(self.player))
-    local outputs_merkle_root = response and eth.hex(response.tx_buffer_data)
+    local outputs_merkle_root = response and cartesi.tohex(response.tx_buffer_data)
     local outputs_match = outputs_merkle_root and staged.stagedPostEpochOutputsMerkleRoot == outputs_merkle_root
     local matches = staged.stagedPostEpochMachineStateHash == claim.final_state and outputs_match
     if matches == false then
@@ -535,8 +627,8 @@ function methods:jobs(snapshot)
 end
 
 -- A player's proof may not verify, which is reported rather than raised
-local try_verify_transition = util.protect(eth.verify_transition)
-local try_validity_proof = util.protect(eth.validity_proof)
+local try_validate_state_transition_response = util.protect(prt.validate_state_transition_response)
+local try_validity_proof = util.protect(validity_proof)
 
 function methods:prepare(job)
     local context, event = job.context, job.event
@@ -552,10 +644,10 @@ function methods:prepare(job)
             self,
             player.event_handler.reveal_bisection(
                 player,
-                assert(eth.raw(job.root)),
+                cartesi.fromhex(job.root),
                 event.segmentStartPosition and eth.small(event.segmentStartPosition) or 0,
                 event.currentHeight and eth.small(event.currentHeight) or eth.small(context.descriptor.height),
-                assert(eth.raw(event.leftNode or event.leftOfTwo))
+                cartesi.fromhex(event.leftNode or event.leftOfTwo)
             )
         )
         if not response then
@@ -563,19 +655,19 @@ function methods:prepare(job)
         end
         args = {
             id,
-            eth.hex(response.turn_left_node),
-            eth.hex(response.turn_right_node),
-            eth.hex(response.turn_next_left_node),
-            eth.hex(response.turn_next_right_node),
+            cartesi.tohex(response.turn_left_node),
+            cartesi.tohex(response.turn_right_node),
+            cartesi.tohex(response.turn_next_left_node),
+            cartesi.tohex(response.turn_next_right_node),
         }
     elseif kind == "sealLeafMatch" or kind == "sealInnerMatchAndCreateInnerTournament" then
         local response = payload(
             self,
             player.event_handler.seal_divergence(
                 player,
-                assert(eth.raw(job.root)),
+                cartesi.fromhex(job.root),
                 event.segmentStartPosition and eth.small(event.segmentStartPosition) or 0,
-                assert(eth.raw(event.leftNode or event.leftOfTwo))
+                cartesi.fromhex(event.leftNode or event.leftOfTwo)
             )
         )
         if not response then
@@ -584,15 +676,15 @@ function methods:prepare(job)
         local proof = response.agreed_state_hash_proof
         args = {
             id,
-            eth.hex(response.turn_left_node),
-            eth.hex(response.turn_right_node),
-            proof and eth.hex(proof.target_hash) or context.descriptor.initialHash,
-            proof and eth.siblings(proof) or {},
+            cartesi.tohex(response.turn_left_node),
+            cartesi.tohex(response.turn_right_node),
+            proof and cartesi.tohex(proof.target_hash) or context.descriptor.initialHash,
+            proof and siblings(proof) or {},
         }
     elseif kind == "winLeafMatch" then
         local cycle = context.descriptor.baseCycle
             + (event.divergencePosition << eth.small(context.descriptor.log2Stride))
-        local input, period, offset = eth.coordinates(cycle, self.geometry)
+        local input, period, offset = coordinates(cycle, self.geometry)
         local response = payload(self, player.event_handler.prove_state_transition(player, input, period, offset))
         if not response then
             return nil
@@ -600,17 +692,24 @@ function methods:prepare(job)
         -- An input past the epoch's last has no file, and its proof encodes no input
         local input_path = self.input_paths[input + 1]
         local input_data = input_path and fs.read_file(input_path)
-        local proof = eth.transition_proof(response, cycle, input_data)
-        local obtained, err = try_verify_transition(response, cycle, input_data, event.agreeState)
+        local proof = transition_proof(response, cycle, input_data)
+        local obtained, err = try_validate_state_transition_response(
+            input_data,
+            cartesi.fromhex(event.agreeState),
+            period,
+            offset,
+            response
+        )
+        obtained = obtained and cartesi.tohex(obtained)
         local expected = claim.root == event.one and event.finalStateOne or event.finalStateTwo
         proof_check = { valid = obtained == expected, obtained = tostring(obtained or err), expected = expected }
         args = { id, claim.children[1], claim.children[2], proof }
     elseif kind == "winMatchByTimeout" then
-        local response = payload(self, player.event_handler.win_match_by_timeout(player, assert(eth.raw(job.root))))
+        local response = payload(self, player.event_handler.win_match_by_timeout(player, cartesi.fromhex(job.root)))
         if not response then
             return nil
         end
-        args = { id, eth.hex(response.computation_hash_left), eth.hex(response.computation_hash_right) }
+        args = { id, cartesi.tohex(response.computation_hash_left), cartesi.tohex(response.computation_hash_right) }
     elseif kind == "eliminateMatchByTimeout" then
         args = { id }
     elseif kind == "winInnerTournament" then
@@ -993,7 +1092,7 @@ end
 -- is one period of uarch cycles, and level 1 the uarch claim, whose stride is one uarch cycle.
 function M.read_geometry(chain, abi, factory)
     local function view(name, arguments, types)
-        return evmu.decode_abi(types, assert(eth.raw(assert(chain:call(factory, abi:calldata(name, arguments))))))
+        return evmu.decode_abi(types, cartesi.fromhex(assert(chain:call(factory, abi:calldata(name, arguments)))))
     end
     local level_count = eth.small(view("tournamentLevelCount", {}, "(uint64)")[1])
     assert(level_count == 2, "the factory does not have two tournament levels")
@@ -1074,5 +1173,10 @@ end
 function M.new_observer(args)
     return new(args)
 end
+
+M.coordinates = coordinates
+M.encode_claim = encode_claim
+M.transition_proof = transition_proof
+M.validity_proof = validity_proof
 
 return M

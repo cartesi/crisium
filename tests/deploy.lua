@@ -32,7 +32,7 @@ function M.deploy(chain, initial_hash)
         local code = compiled.bytecode.object
         assert(code:match("^0x%x+$"), "unlinked creation code for " .. name)
         if types then
-            code = code .. eth.hex(evmu.encode_abi(types, args)):sub(3)
+            code = code .. cartesi.tohex(evmu.encode_abi(types, args)):sub(3)
         end
         io.stderr:write("Deploying ", name, "\n")
         local receipt, failure = signing.send(chain, deployer, nil, code)
@@ -43,7 +43,7 @@ function M.deploy(chain, initial_hash)
     local stf = deploy("CartesiStateTransition")
     local encoded_hash = assert(chain:call(stf, evmu.encode_calldata_hex("UARCH_PRISTINE_STATE_HASH()", {})))
     assert(
-        encoded_hash == eth.hex(cartesi.UARCH_PRISTINE_STATE_HASH),
+        encoded_hash == cartesi.tohex(cartesi.UARCH_PRISTINE_STATE_HASH),
         "emulator and Solidity pristine uarch hashes differ"
     )
     local provider = deploy("CanonicalTournamentParametersProvider", nil, "(uint64,uint64,uint64)", { 1000, 10000, 2 })
@@ -88,7 +88,7 @@ function M.deploy(chain, initial_hash)
     local staging_period = eth.small(
         evmu.decode_abi(
             "(uint256)",
-            assert(eth.raw(assert(chain:call(consensus, abi:calldata("getClaimStagingPeriod", {})))))
+            cartesi.fromhex(assert(chain:call(consensus, abi:calldata("getClaimStagingPeriod", {}))))
         )[1]
     )
     return {

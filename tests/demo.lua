@@ -1,4 +1,5 @@
 -- Stream both fixture epochs through Dave, preserving normal empty epoch zero.
+local cartesi = require("cartesi")
 local fs = require("cartesi.filesystem")
 local util = require("cartesi.util")
 local json = require("dkjson")
@@ -9,7 +10,7 @@ local socket = require("socket")
 local prt = require("crisium.player")
 local bridge = require("crisium.bridge")
 local initial_hash = assert(arg[1], "missing template hash")
-assert(#assert(eth.raw(initial_hash)) == 32, "invalid template hash")
+assert(#cartesi.fromhex(initial_hash) == 32, "invalid template hash")
 -- Smoke mode plays the honest player alone. Disputes mode adds the adversaries.
 local mode = arg[2] or "disputes"
 assert(mode == "smoke" or mode == "disputes", "unknown mode: " .. mode)
@@ -695,7 +696,7 @@ local function post_inputs(session, expressions)
             key = key,
             kind = "addInput",
             to = input_box,
-            data = abi:calldata("addInput", { app, eth.hex(expression .. "\n") }),
+            data = abi:calldata("addInput", { app, cartesi.tohex(expression .. "\n") }),
             first = 0,
             last = math.maxinteger,
         }, { head = head, hash = head_hash })

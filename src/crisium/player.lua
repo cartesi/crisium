@@ -954,6 +954,35 @@ function event_handler.prove_state_transition(self, epoch_input_offset, input_pe
 end
 -- docs:end prove_state_transition
 
+-- Verifies the disputed transition's logs without a machine, as the blockchain does, and returns
+-- the state hash they reach (invalid logs raise an error). The transition out of an input boundary
+-- includes the input, and the transition closing an instruction adds the uarch reset. The caller
+-- supplies the input as the InputBox holds it, never a player's private input file.
+local function validate_state_transition_response(
+    input_data,
+    root_hash_before,
+    input_period_offset,
+    state_transition_offset,
+    response
+)
+    local _, uarch_cycle = split_state_transition_offset(state_transition_offset)
+    local obtained_root_hash = root_hash_before
+    if state_transition_offset == 0 and input_period_offset == 0 and input_data then
+        obtained_root_hash = cartesi.machine:verify_send_cmio_response(
+            HTIF_YIELD_REASON_ADVANCE_STATE,
+            input_data,
+            root_hash_before,
+            response.send_cmio_log,
+            root_hash_before
+        )
+    end
+    obtained_root_hash = cartesi.machine:verify_step_uarch(obtained_root_hash, response.step_log)
+    if uarch_cycle == UARCH_CYCLE_MAX then
+        obtained_root_hash = cartesi.machine:verify_reset_uarch(obtained_root_hash, response.reset_uarch_log)
+    end
+    return obtained_root_hash
+end
+
 -- Returns the data and proof of the word that contains the address (registers may sit within a word).
 local function prove_machine_word(machine, address)
     local target_address = address & ~WORD_MASK
@@ -982,6 +1011,40 @@ function event_handler.prove_outputs_merkle_root(self)
     return self.outputs_merkle_root_proof
 end
 -- docs:end prove_outputs_merkle_root
+
+-- Authenticates the complete data at one expected machine-tree location. Its size follows the
+-- proof, while this protocol requires every machine-validity target to be exactly one word.
+local function verify_machine_word(data, proof, address, final_state_hash)
+    assert(proof.root_hash == final_state_hash, "machine word proof root mismatch")
+    assert(proof.log2_root_size == cartesi.HASH_TREE_LOG2_ROOT_SIZE, "machine word proof not whole-machine")
+    assert(proof.target_address == (address & ~WORD_MASK), "machine word proof address mismatch")
+    assert(proof.log2_target_size == cartesi.HASH_TREE_LOG2_WORD_SIZE, "machine word proof target not a word")
+    assert(#data == 1 << proof.log2_target_size, "machine word data not a word")
+    assert(hash_tree.get_data_root_hash(data, proof.log2_target_size) == proof.target_hash, "word data hash mismatch")
+    hash_tree.verify_slice(proof)
+end
+
+-- Reads a little-endian 64-bit integer at a zero-based byte offset.
+local function get_uint64(data, offset)
+    return string.unpack("<I8", data, 1 + offset)
+end
+
+-- Establishes that the settled machine is yielded manually with RX_ACCEPTED, then returns the
+-- outputs Merkle root authenticated at its tx-buffer word, matching Dave's machine validity proof.
+local function validate_outputs_merkle_root_response(result, final_state_hash)
+    verify_machine_word(result.iflags_y_data, result.iflags_y_proof, IFLAGS_Y_ADDRESS, final_state_hash)
+    assert(get_uint64(result.iflags_y_data, IFLAGS_Y_ADDRESS & WORD_MASK) ~= 0, "final state not yielded")
+
+    verify_machine_word(result.htif_tohost_data, result.htif_tohost_proof, HTIF_TOHOST_ADDRESS, final_state_hash)
+    local htif_tohost = get_uint64(result.htif_tohost_data, HTIF_TOHOST_ADDRESS & WORD_MASK)
+    local dev, cmd, reason = util.decode_htif_tohost(htif_tohost)
+    assert(dev == cartesi.HTIF_DEV_YIELD, "tohost not a yield")
+    assert(cmd == cartesi.HTIF_YIELD_CMD_MANUAL, "yield not manual")
+    assert(reason == cartesi.HTIF_YIELD_MANUAL_REASON_RX_ACCEPTED, "yield reason not rx-accepted")
+
+    verify_machine_word(result.tx_buffer_data, result.tx_buffer_proof, CMIO_TX_BUFFER_ADDRESS, final_state_hash)
+    return result.tx_buffer_data
+end
 
 local player_meta = { __index = {} }
 
@@ -2166,4 +2229,6 @@ return {
     combine_epoch_period_offset = combine_epoch_period_offset,
     split_state_transition_offset = split_state_transition_offset,
     combine_input_mcycle_offset = combine_input_mcycle_offset,
+    validate_state_transition_response = validate_state_transition_response,
+    validate_outputs_merkle_root_response = validate_outputs_merkle_root_response,
 }

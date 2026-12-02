@@ -49,7 +49,7 @@ function methods:poll()
                 -- Each input is written once, to a file that lasts until the epoch finishes, and the player
                 -- and the proofs read it there. After a relaunch the file is already there, and it must hold
                 -- what the chain holds now, or the chain's history changed under the epoch.
-                local data = assert(eth.raw(event.input))
+                local data = cartesi.fromhex(event.input)
                 local epoch_input_offset = index - self.input_begin
                 local path = self.input_directory .. "/" .. epoch_input_offset .. ".bin"
                 if fs.exists(path) then

@@ -351,7 +351,7 @@ if profile then
     end
 end
 local function call(address, name, types)
-    return evmu.decode_abi(types, assert(eth.raw(assert(chain:call(address, abi:calldata(name, {}))))))[1]
+    return evmu.decode_abi(types, cartesi.fromhex(assert(chain:call(address, abi:calldata(name, {})))))[1]
 end
 
 -- Everything else comes from the application.
@@ -365,7 +365,7 @@ local staging_period = eth.small(call(consensus, "getClaimStagingPeriod", "(uint
 local state_transition = call(factory, "stateTransition", "(address)"):lower()
 assert(
     chain:call(state_transition, evmu.encode_calldata_hex("UARCH_PRISTINE_STATE_HASH()", {}))
-        == eth.hex(cartesi.UARCH_PRISTINE_STATE_HASH),
+        == cartesi.tohex(cartesi.UARCH_PRISTINE_STATE_HASH),
     "emulator and Solidity pristine uarch hashes differ"
 )
 local template_hash = assert(chain:call(app, abi:calldata("getTemplateHash", {}))):lower()
@@ -534,7 +534,7 @@ local function open_epochs()
             factory = factory,
             epoch = next_epoch,
             input_begin = previous_seal and eth.small(previous_seal.inputIndexUpperBound) or 0,
-            initial_hash = eth.hex(dapp.initial_state_hash),
+            initial_hash = cartesi.tohex(dapp.initial_state_hash),
             previous_outputs_merkle_root = previous_seal and manifest.outputs_merkle_root or eth.zero,
             geometry = geometry,
             input_directory = input_directory,
