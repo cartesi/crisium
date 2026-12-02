@@ -1,0 +1,19 @@
+# External artifacts crisium is built and tested with, named after their repositories. Make command-line
+# assignments override these defaults, and a checkout given in the repository's _DIR variable replaces
+# each one.
+
+# The machine-emulator release, as its tag and the SHA-256 checksums of its Debian packages, one per
+# architecture.
+MACHINE_EMULATOR_TAG?=v0.23.0
+MACHINE_EMULATOR_VERSION?=$(patsubst v%,%,$(MACHINE_EMULATOR_TAG))
+MACHINE_EMULATOR_DEB_AMD64_SHA256?=6d63f3094228694e2cf01d60e0a96e2f9d1fb8b4f152548f89a8a5646d4b75ca
+MACHINE_EMULATOR_DEB_ARM64_SHA256?=134fe1b96896e27ed93b74251e6bb0942e19e2b54b9681da13ad696fc5f004b6
+
+# The machine-solidity-step release that matches the machine-emulator release, as its tag and commit. Dave's
+# contracts are built against it.
+MACHINE_SOLIDITY_STEP_TAG?=v0.17.0
+MACHINE_SOLIDITY_STEP_COMMIT?=78ebccd8821a4d3d6107c1db2a9cfaa6387d0443
+
+# The dave release whose contracts the tests deploy, as its tag and commit.
+DAVE_TAG?=v3.0.0-beta.1
+DAVE_COMMIT?=a50b12a09de6ed98cf8b9bfbdfa02a883a990954

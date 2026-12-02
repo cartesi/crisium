@@ -2,10 +2,150 @@
 
 crisium is a validator for applications that settle disputes with Cartesi's permissionless refereed tournaments (PRT)
 on Dave. It computes the honest claim of each epoch with the Cartesi Machine emulator and defends it in the tournament.
-Run as a sentinel, it computes the same claims without signing anything and reports when the honest claim is at risk.
+Run as a sentinel, the default, it computes the same claims without signing anything and reports when the honest claim
+is at risk.
 
-crisium was developed in cartesi/machine-emulator, under `doc/recipes`, and its history was extracted from there. Its
-layout, build and CI are being set up (cartesi/machine-emulator#457).
+These reports, the anomalies, are the reason crisium exists. A claim that conflicts with local execution, a staged
+result that differs from it, a missed deadline or a lost match can come from a bug in Dave, in the emulator, or in
+another validator node. An operator who learns of it in time can react before the epoch settles.
+[doc/design.md](doc/design.md#anomalies) lists every kind.
+
+crisium was developed in cartesi/machine-emulator, under `doc/recipes`, and moved to this repository.
+
+## Installing
+
+crisium needs the Cartesi Machine emulator with its Lua 5.4 bindings, at the version `dependencies.lock` pins, and
+the `dkjson` and LuaSocket Lua libraries. A validator also needs Foundry's `cast`, which signs its transactions.
+
+```sh
+make install PREFIX=/usr/local
+```
+
+This installs the `crisium` command and `crisium-avert.sh` in `PREFIX/bin`, and the Lua modules in
+`PREFIX/share/lua/5.4`. `DESTDIR` stages the installation for a package.
+
+crisium reads the ABIs of Dave's contracts from the directory given as `--dave`, a Dave checkout at the release
+`dependencies.lock` pins, with the `out` directories that Dave's `just build-smart-contracts` leaves in
+`prt/contracts` and `cartesi-rollups/contracts`. The PRT image has one in `/opt/dave`.
+
+## Running
+
+A sentinel needs the node's RPC endpoint, the application's address, a state directory, a checkpoint directory, and
+Dave's contracts, and, while epoch 0 has no checkpoint, the application's template.
+
+```sh
+crisium --rpc=URL --application=ADDRESS --state=DIRECTORY --checkpoints=DIRECTORY \
+    --dave=DIRECTORY --template=DIRECTORY
+```
+
+From the application's address, crisium discovers the consensus, the input box and the tournament factory. It follows
+every epoch from `--first-epoch` (0 by default) or the oldest checkpoint present, whichever comes later. Epoch N starts
+from the machine in `epoch-N` of the checkpoint directory, which the epoch's seal must match. When epoch 0's checkpoint
+is missing, crisium stores it from `--template`, the stored machine of the application's template, which must have the
+template hash the application names. At each seal, it stores the next epoch's checkpoint.
+
+The state directory holds the transaction journal, the inputs of each epoch crisium follows, and one epoch directory
+per epoch, from which a relaunched crisium resumes. crisium removes an epoch's inputs once the epoch finishes. It keeps
+the checkpoints and epoch directories of the newest `--keep-epochs` finished epochs (1 by default) and removes older
+ones.
+
+A validator plays the dispute. It signs with an account of its own, which no other process may use.
+
+```sh
+crisium --mode=validator --keystore=FILE --password-file=FILE ...
+```
+
+crisium observes inputs at the `finalized` block and dispute events four blocks behind the tip, unless
+`--input-policy` and `--dispute-policy` choose otherwise. With `--ws=URL`, crisium waits for the node to push new block
+headers, and still reads the tip once per `--poll-interval` in case it missed one. The full list of options is at the
+top of [src/crisium.lua](src/crisium.lua). `crisium-avert.sh PID_FILE crisium ...` relaunches crisium whenever it
+exits.
+
+By default crisium prints each anomaly to stderr as `<label>: <kind> <message>`. With `--anomaly-handler=MODULE`, it
+calls the function the Lua module `MODULE` returns with each anomaly's kind and message instead. The handler runs
+inside crisium's pass, so it must return quickly and hand slow work, such as alerting someone, to another process.
+
+## Building and testing
+
+```sh
+make build-prt-image
+make run-prt-bridge PRT_MODE=smoke
+make run-prt-bridge
+```
+
+`build-prt-image` builds the PRT image `cartesi/crisium:devel`, which holds the emulator, the fixture application and
+its machines, Dave's compiled contracts, Foundry, the RISC-V gcc, luacheck, StyLua, and crisium's sources.
+`run-prt-bridge` runs the demo in it, on a local Anvil chain, with the sources the image was built with. Smoke mode
+plays the honest player and a sentinel. The default disputes mode adds seven adversaries.
+[doc/testing.md](doc/testing.md) describes what the demo deploys and checks.
+
+`dependencies.lock` pins the releases of `machine-emulator`, `machine-solidity-step` and `dave` the image is built
+with. A checkout in `MACHINE_EMULATOR_DIR`, `MACHINE_SOLIDITY_STEP_DIR` or `DAVE_DIR` replaces each, so a change to one
+can be tested before its release. The image installs the emulator's Debian package, the release's or the one a
+checkout builds. Dave's contracts are built against the `machine-solidity-step` sources instead of the step Dave pins,
+so an emulator whose uarch changed is tested with the step that matches it.
+
+| Target | Runs |
+| --- | --- |
+| `test` | The Lua checks, the bridge, transaction, proof and player tests, and the smoke demo, for every commit |
+| `test-end-to-end` | The demo with disputes, with a restart and with a reorg, for changes to persistence or the bridge, and before releases |
+| `test-prt-bridge` | The demo with the current sources on the host, with only Anvil in the PRT image |
+| `test-prt-bridge-unit` | The bridge tests |
+| `test-prt-transactions` | The transaction tests, on Anvil |
+| `test-prt-proofs` | The proof tests, on a chain of their own |
+| `test-player` | The player tests, with synthetic state and then against the fixture machines |
+
+The tests run in the PRT image with the current sources. `test-prt-bridge`, and `test-player` with `HOST=yes`, run on
+the host instead, with the installed emulator, which must be the release `dependencies.lock` pins, or with the build
+of the checkout in `MACHINE_EMULATOR_DIR`. `test-prt-bridge` publishes Anvil on `127.0.0.1` at `PRT_RPC_PORT` (8545 by
+default), copies Dave's compiled contracts out of the image once per image, and needs Foundry's `cast` and the
+`dkjson` rock on the host.
+
+The crash cut points of `test-player` clone epoch directories, which needs a filesystem with reflinks. Without them
+the test fails, unless `PRT_REQUIRE_REFLINKS=no` skips them. Docker Desktop's containers have no reflinks, but macOS
+does, so `make test-player HOST=yes` runs them on a Mac. `PRT_TMPDIR` names a host directory for the test's temporary
+files, such as one on an XFS made with reflinks, and the PRT image mounts it.
+
+The demo targets accept these variables.
+
+| Variable | Default | Effect |
+| --- | --- | --- |
+| `PRT_MODE` | `disputes` | `disputes` or `smoke` |
+| `PRT_INPUT_CONFIRMATIONS` | `8` | Observation policy for inputs and seals |
+| `PRT_DISPUTE_CONFIRMATIONS` | `4` | Observation policy for dispute events |
+| `PRT_FEE_BUMP_BLOCKS` | `3` | Blocks a transaction may stay pending before it is replaced |
+| `PRT_FEE_BUMP_PERCENT` | `15` | Minimum fee increase of a replacement |
+| `PRT_MAX_FEE_PER_GAS` | 100 gwei | Fee ceiling |
+| `PRT_MAX_PRIORITY_FEE_PER_GAS` | 10 gwei | Tip ceiling |
+| `PRT_TEST_REORG` | `no` | Reorganize epoch one's dispute (see [The demo harness](doc/testing.md#the-demo-harness)) |
+| `PRT_TEST_RESTART` | `no` | Kill the honest player during epoch one (see [The demo harness](doc/testing.md#the-demo-harness)) |
+| `PRT_TEST_SENTINEL` | `no` | Make the honest side fail, and check that the sentinel reports it (see [The demo harness](doc/testing.md#the-demo-harness)) |
+| `PRT_PROFILE` | `no` | Time each player's RPC calls, decoding, handlers, and passes, reported in its status |
+
+These values are demo settings, not a guarantee of timely inclusion or of safety against reorgs.
+
+Each demo run creates a directory under `cache/prt-chain/`, or under the absolute host path in `PRT_OUTPUT_DIR`.
+
+| Path | Contents |
+| --- | --- |
+| `deployment.json` | The deployed addresses |
+| `anvil.log` | The chain's own log |
+| `reorg.json` | With `PRT_TEST_REORG=yes`, the replaced tip, the observation height, and the depth |
+| `checkpoints/epoch-N/` | The machine every player starts epoch N from |
+| `players/<label>/` | The player's state directory, its `log.txt`, and the `pid` its supervisor last started |
+| `players/<label>/journal.json` | The transactions the player signed that a reorg could still reopen |
+| `players/honest/epoch-N/` | The honest player's epoch directory |
+
+The Lua checks run in the PRT image, with `make prt-image-exec CONTAINER_COMMAND='make check-format-lua check-lua'`,
+and `format-lua` formats the sources. CI builds the image on amd64 and arm64. It runs the format and lint checks once,
+and on each architecture the tests and the demo in each mode, with a restart and with a reorg.
+
+## Documentation
+
+- [doc/design.md](doc/design.md) describes how crisium turns contract events into calls, observes the chain, proves
+  transitions, manages its transactions, and reports anomalies.
+- [doc/testing.md](doc/testing.md) describes the test deployment, the fixture application and its epochs, the demo
+  harness, and what each suite checks.
 
 ## License
 

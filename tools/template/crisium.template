@@ -1,0 +1,3 @@
+#!/bin/sh
+export LUA_PATH_5_4="ARG_LUA_PATH;${LUA_PATH_5_4:-;}"
+lua5.4 "ARG_LUA_RUNTIME_PATH/crisium.lua" "$@"
