@@ -25,8 +25,8 @@ else
     export LUA_PATH="$lua_path;${LUA_PATH:-;}"
 fi
 lua5.4 "$CRISIUM_DIR/tests/bridge-test.lua"
-fixture="$CRISIUM_DIR/cache/game-tests"
-"${MAKE:-make}" -C "$CRISIUM_DIR" RECIPE_TEST_ENV=yes prt-demo-fixture
+fixture=${GAME_TEST_DIR:-$CRISIUM_DIR/cache/game-tests}
+"${MAKE:-make}" -C "$CRISIUM_DIR" RECIPE_TEST_ENV=yes GAME_TEST_DIR="$fixture" prt-demo-fixture
 output_dir=${PRT_OUTPUT_DIR:-$CRISIUM_DIR/cache/prt-chain}
 mkdir -p "$output_dir"
 run_dir=$(mktemp -d "$output_dir/run.XXXXXX")

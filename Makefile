@@ -128,7 +128,7 @@ test-prt-bridge:
 	trap 'docker logs "$$chain" > "$(PRT_OUTPUT_DIR)/anvil.log" 2>&1; docker stop "$$chain" > /dev/null' EXIT; \
 	$(HOST_EMULATOR_ENV) \
 	export LUA_PATH_5_4="$$LUA_PATH_5_4;$$(luarocks --lua-version 5.4 path --lr-path)"; \
-	$(PRT_HOST_ENV) MAKE=$(MAKE) PRT_OUTPUT_DIR=$(PRT_OUTPUT_DIR) \
+	$(PRT_HOST_ENV) MAKE=$(MAKE) PRT_OUTPUT_DIR=$(PRT_OUTPUT_DIR) GAME_TEST_DIR=$(HOST_GAME_TEST_DIR) \
 	    PRT_RPC_URL=http://127.0.0.1:$(PRT_RPC_PORT) PRT_DAVE_DIR="$$dave" \
 	    bash $(CURDIR)/tests/demo.sh $(PRT_MODE)
 
@@ -181,7 +181,10 @@ prt-container-exec: $(FIXTURE_APP)
 
 # Standalone recipe tests never read template.d or render the documentation.
 RECIPE_TEST_ENV ?= no
+# The fixtures made on the host and in the PRT image link to different paths, so each has its own
+# directory. Docker Desktop also writes the image's files as its own user, whom the host user may not be.
 GAME_TEST_DIR := $(REPLACE_CACHE_DIR)/game-tests
+HOST_GAME_TEST_DIR := $(REPLACE_CACHE_DIR)/game-tests-host
 .PHONY: test-player
 
 # HOST=yes runs the tests outside the PRT image, against the installed emulator or the build of the
@@ -190,6 +193,7 @@ HOST ?= no
 ifeq ($(HOST),yes)
 RECIPE_TEST_ENV := yes
 RECIPE_EMULATOR_ENV = $(HOST_EMULATOR_ENV)
+GAME_TEST_DIR := $(HOST_GAME_TEST_DIR)
 # Timestamps print as in the PRT image.
 export TZ := UTC
 # The tests expect GNU tools, as in the PRT image. MacPorts keeps them under their usual
