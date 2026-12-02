@@ -1,17 +1,38 @@
 # Testing
 
+The demo, the transaction tests and the proof tests run crisium against Dave's
+real contracts on a local Anvil chain, with a fixture application that boots
+without Linux. The demo deploys a Dave application, streams two fixture epochs
+into it, and lets the honest player and seven scripted adversaries dispute each
+epoch, watched by a sentinel, until the honest result is accepted and the bonds
+are recovered. Epoch zero stays empty, as in a normal
+Dave deployment. The README lists the make targets that run each suite.
+
+| File | Responsibility |
+| --- | --- |
+| [demo.sh](../tests/demo.sh) | Prepare the run directory and keystores, and start and stop Anvil |
+| [deploy.lua](../tests/deploy.lua) | Deploy Dave's contracts and the application, for the demo and the proof tests |
+| [demo.lua](../tests/demo.lua) | The harness. Launch the players, post inputs, mine, and check each epoch's outcome |
+| [adversary/](../tests/adversary/) | The scripted adversaries, one module each, built on the same player with the ephemeral driver. Tests run them with `--player` |
+| [fixture/](../tests/fixture/) | The fixture application, and the script that stores its template and inputs |
+| [player-test.lua](../tests/player-test.lua) | The player with synthetic state, and against the fixture machines |
+| [player-machine-test.sh](../tests/player-machine-test.sh) | Compute the fixture's computation hashes with the CLI and run player-test.lua against them |
+| [bridge-test.lua](../tests/bridge-test.lua) | Encoding, scheduling, log history, input streaming, and process-boundary fixtures |
+| [transactions-test.lua](../tests/transactions-test.lua) | Gas surges, dropped transactions, cancellation, journal reload, and nonce reorgs |
+| [proof-test.lua](../tests/proof-test.lua) | Native and Solidity transition verification over the fixture inputs |
+
 ## Image and deployment
 
 The Dockerfile fetches the Dave release `dependencies.lock` pins (v3.0.0-beta.1,
 which includes [Dave pull request 297](https://github.com/cartesi/dave/pull/297)
 and the events the bridge consumes). Its consensus seals at most 2^24 pending inputs per epoch and leaves
 the rest for later epochs. [prt-contracts.patch](../contracts/prt-contracts.patch) replaces only Dave's
-two-level tournament table with the recipe's geometry. It keeps Dave's events,
+two-level tournament table with the test geometry. It keeps Dave's events,
 gas allocations, and commitment budget. The build checks and applies the patch
 and compiles through Dave's `just build-smart-contracts`, so a run deploys
 packaged artifacts and compiles nothing.
 
-The recipe's root tournament has height 62 and stride 2<sup>30</sup>, and its
+The test geometry's root tournament has height 62 and stride 2<sup>30</sup>, and its
 leaf tournaments have height 30 and stride 1. This is the players'
 `prt.new_geometry(10)` (2<sup>10</sup>-mcycle periods). Dave's own table (root
 height 54 at stride 2<sup>38</sup>, so 2<sup>18</sup>-mcycle periods) would make
@@ -27,7 +48,7 @@ pristine hash with the emulator's before playing.
 `CartesiStateTransition` verifier, `CanonicalTournamentParametersProvider` and
 `MultiLevelTournamentFactory`, the Rollups `InputBox` and `ApplicationFactory`,
 and Dave's `DaveAppFactory`. It then calls `newDaveApp`, which creates the
-application and its `DaveConsensus` in one transaction. The calculator
+application and its `DaveConsensus` in one transaction. The application
 configures no withdrawals, refund portals, or sentries, and its staging period
 is ten blocks. The deployer and the input sender use account zero, and each
 player uses the same one of accounts one through eight in every epoch.
@@ -112,7 +133,7 @@ mines one block at a time until the players have observed it at their dispute
 depth. It then reverts to the snapshot from before that block and mines a
 replacement. The reorg is deeper than the players' confirmations and shallower
 than finality, and the harness fails if it would cross the finalized block. The
-same players must still accept both calculator epochs and recover the root
+same players must still accept both fixture epochs and recover the root
 bonds.
 
 With `PRT_TEST_RESTART=yes`, the harness kills the honest player with `SIGKILL`
@@ -122,7 +143,12 @@ staged). It kills only while every player has reported the current tip, and
 waits for the relaunched process before mining again. The relaunched player
 reopens its stored epochs, its listener delivers every event again, and its
 bridge derives its claims from the chain. The run must reach every point and
-still accept both calculator epochs with the honest claim.
+still accept both fixture epochs with the honest claim.
+
+The demo streams and accepts the two fixture epochs. Accepting epoch two seals
+the empty epoch three, and the demo stops there. It does not leave a chain
+running for interactive use. With no sentries, acceptance waits the full staging
+period. The geometry, the deployment, and the players are fixed.
 
 ## Validation
 
@@ -137,8 +163,15 @@ A passing disputes run produces these epochs.
 The adversaries' invalid transition proofs fail the Solidity simulation and are
 never broadcast. The fixtures and suites also cover the following.
 
-- Five native and Solidity proof classes over the calculator inputs, and an
-  empty continuation of a checkpoint.
+- The player with synthetic state, covering computation-hash builders, trees
+  and bundles, fixed points, replay through rejected inputs and terminal
+  machines, output monitoring, bisection responses, machine leaks, the anomaly
+  handler, and an empty continuation of a checkpoint. Against the fixture
+  machines, it covers replay, the epoch directory, and every crash cut point of
+  the durable driver, each reopened, and the first of each kind continued.
+- Five native and Solidity proof classes over the fixture inputs, namely input
+  delivery, an ordinary step, the uarch reset at the end of an instruction, that
+  reset late in a period, and an absent input.
 - Shell quoting and exit status, deadline boundaries, ordered input delivery,
   replay protection, mismatched seals, and changed input history.
 - Confirmation depths and tags without fallback, delayed replacement inputs,
@@ -151,5 +184,3 @@ never broadcast. The fixtures and suites also cover the following.
   crash, candidates lost at the ceiling, and provider errors during preflight.
 - Job derivation without side effects, expiry during claim computation, and
   cancellation decisions refreshed after a head change.
-- The README's protocol suite, including invalid, missing, or non-last
-  continuation proofs and preservation through an empty epoch.

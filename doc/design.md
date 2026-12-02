@@ -1,21 +1,17 @@
-# Lua PRT bridge
+# Design
 
-The README's permissionless refereed
-tournament runs the players of
-prt.lua against a Lua model of the Dave contracts. This recipe runs
-the same players against the real contracts, on a local Anvil chain. It deploys
-a Dave application, streams the README's two calculator epochs into it, and lets
-one honest player and seven scripted adversaries dispute each epoch until the
-honest result is accepted and the bonds are recovered. Epoch zero stays empty,
-as in a normal Dave deployment.
+crisium has two parts. The player computes an epoch's honest claim with the
+Cartesi Machine and answers the dispute's requests for bisection openings, uarch
+claims, and transition proofs. The bridge connects the player to Dave's
+contracts.
 
-Two things change relative to the model. Time is chain time, so a player that
+Computing the claim is the easy half. Time is chain time, so a player that
 computes too long misses its window. And every response is a signed transaction,
 so a player must track what it published, survive reorgs, and restart without
 losing its claims. The bridge is the code that does this. It turns contract
 events into calls on the player and the player's answers into transactions.
 
-## Design
+## Events as calls
 
 The goal is a validator that is simple to write. Dave's contracts define and
 enforce the dispute rules. Their events should tell a validator what to do next
@@ -39,25 +35,18 @@ everything again.
 
 ```mermaid
 flowchart LR
-    H["Demo harness"] -->|"deploys, posts inputs, mines"| A["Anvil / Dave contracts"]
-    A -->|"events"| B["Bridge"]
+    A["Dave contracts"] -->|"events"| B["Bridge"]
     B -->|"computation requests"| P["Player"]
     P -->|"claims, openings, proofs"| B
     B -->|"signed transactions"| A
-    A -->|"events"| N["Narration"]
 ```
 
 The contracts own pairing, clocks, move validity, and results. The player owns
 machine execution, computation hashes, and proofs. The bridge turns events
-into player requests and transactions. The harness owns deployment, the choice
-of players, mining, and narration, and exists only in the demo.
+into player requests and transactions.
 
 | File | Responsibility |
 | --- | --- |
-| [Dockerfile](../Dockerfile) | Fetch, patch, and compile the contracts, and package the emulator and recipe |
-| [demo.sh](../tests/demo.sh) | Prepare the run directory and keystores, and start and stop Anvil |
-| [deploy.lua](../tests/deploy.lua) | Deploy Dave's contracts and the application, for the demo and the proof tests |
-| [demo.lua](../tests/demo.lua) | The harness. Launch the players, post inputs, mine, and narrate |
 | [crisium.lua](../src/crisium.lua) | One player process. Discover the deployment from the application and follow its epochs |
 | [crisium-avert.sh](../src/crisium-avert.sh) | Relaunch a player whenever it exits |
 | [epoch.lua](../src/crisium/epoch.lua) | The epoch listener. Deliver the inputs and the seal, then start the dispute bridge |
@@ -72,10 +61,6 @@ of players, mining, and narration, and exists only in the demo.
 | [player.lua](../src/crisium/player.lua) | The player. Execute inputs, build claims and proofs, keep each epoch's state through a driver, and store checkpoints |
 | [durable-driver.lua](../src/crisium/durable-driver.lua) | Stored machines and durable files, so the player reopens after a crash |
 | [ephemeral-driver.lua](../src/crisium/ephemeral-driver.lua) | Forked machines in memory, with every persistence step a no-op |
-| [adversary/](../tests/adversary/) | The scripted adversaries, one module each, built on the same player with the ephemeral driver. Tests run them with `--player` |
-| [bridge-test.lua](../tests/bridge-test.lua) | Encoding, scheduling, log history, and process-boundary fixtures |
-| [transactions-test.lua](../tests/transactions-test.lua) | Gas surges, dropped transactions, cancellation, journal reload, and nonce reorgs |
-| [proof-test.lua](../tests/proof-test.lua) | Native and Solidity transition verification over the calculator inputs |
 
 ### One process per player
 
@@ -95,16 +80,16 @@ account.
 
 The process follows every epoch from its first one. For each epoch, an epoch
 listener delivers the inputs and the seal to a player, and then a dispute bridge
-answers the epoch's tournament. The bridge calls the player's handlers directly,
-the same handlers the README's referee calls over a socket.
+answers the epoch's tournament. The bridge calls the player's handlers directly.
 
-The honest player stores each epoch in `players/honest/epoch-N/`, which holds
-the epoch machine and its snapshot, the machine cache, the claim forests, and
-the epoch's inputs and outputs. Its stored machines are clones that share every
-unchanged block, so an epoch costs only the pages its inputs changed. They run
-in the player's own process, so their locks end with it, and a relaunched
-process reopens them. The scripted adversaries keep their epochs in memory and
-compute them again after a relaunch.
+The honest player stores each epoch in `epoch-N` of its state directory, which
+holds the epoch machine and its snapshot, the machine cache, the claim forests,
+and the epoch's inputs and outputs. Its stored machines are clones that share
+every unchanged block, so an epoch costs only the pages its inputs changed. They
+run in the player's own process, so their locks end with it, and a relaunched
+process reopens them. A player that `--player` names, such as the tests'
+adversaries, keeps its epochs in memory and computes them again after a
+relaunch.
 
 ## Epochs
 
@@ -162,8 +147,8 @@ local player <close> = prt.new_player(dapp, {
 `prt.load_epoch_checkpoint` validates the manifest and the outputs frontier. The player
 checks the machine hash and binds the frontier's root to the machine's CMIO TX
 buffer. The demo checks that every accepted epoch matches the next checkpoint,
-and the proof tests seal an empty continuation of a calculator checkpoint and
-check that its machine and outputs Merkle root are unchanged.
+and the player tests seal an empty continuation of a checkpoint and check that
+its machine and outputs Merkle root are unchanged.
 
 ## Observing the dispute
 
@@ -172,10 +157,9 @@ check that its machine and outputs Merkle root are unchanged.
 Inputs and dispute events are observed at separate depths. A policy is a number
 of blocks behind the tip (depth k selects block max(0, tip - k)), or the RPC tag
 `safe` or `finalized`. A missing tag fails instead of falling back to the tip.
-Standalone players default to `finalized` for inputs and four blocks for
-disputes. The demo uses eight and four blocks, so delayed observation is
-exercised. Anvil's tags do not reproduce Ethereum's consensus, which is why the
-demo uses depths.
+crisium defaults to `finalized` for inputs and four blocks for disputes. The
+demo uses eight and four blocks, so delayed observation is exercised. Anvil's
+tags do not reproduce Ethereum's consensus, which is why the demo uses depths.
 
 The observed block authorizes calls, but the tip decides whether a call is still
 in time, since a transaction is included after the tip. Confirmation delay,
@@ -454,7 +438,7 @@ error, and continues.
 | `unjoined_claim` | A tournament's joining window closed without the player's commitment |
 | `conflicting_claim` | An observed `CommitmentJoined` differs from the locally computed commitment. Validators and sentinels report the tournament and both commitments, even if the local claim can no longer join. Reported once per join log per process; a replacement log after a reorg or a restart can report again |
 | `sentry_claim_mismatch` | A registered sentry's `SentryClaim` for this consensus and epoch differs from the locally computed final machine state. Validators and sentinels report the epoch, sentry address, and both hashes once per claim log per process, even if the local claim did not join. A replacement log after a reorg or a restart can report again |
-| `sentry_claim_missing` | A Lua sentinel observes an unsettled epoch staged for at least `--warning-blocks` blocks and a registered sentry has not claimed. Reports the epoch, sentry ID and current address once per staging log and sentry ID per process. A replacement staging log after a reorg or a restart can report again |
+| `sentry_claim_missing` | A sentinel observes an unsettled epoch staged for at least `--warning-blocks` blocks and a registered sentry has not claimed. Reports the epoch, sentry ID and current address once per staging log and sentry ID per process. A replacement staging log after a reorg or a restart can report again |
 | `staged_tournament_result_mismatch` | An observed `EpochStaged` has a machine-state hash or outputs Merkle root that differs from local execution. Reports the epoch and compared hashes once per staging log per process, including after restart, even if the local claim did not join. A replacement staging log after a reorg can report again |
 | `fee_ceiling` | A pending transaction reached the fee ceiling, and keeps its nonce |
 | `insufficient_funds` | The account cannot pay a transaction's value or its value plus gas at the fee cap |
@@ -476,7 +460,7 @@ A sentinel likewise does not expect acceptance of a result it disagrees with.
 
 Dave's registered sentries submit on-chain state claims that can shorten the
 staging period when they all agree with the staged result. They are distinct from
-the Lua sentinel, which monitors without signing transactions. Missing-claim
+crisium's sentinel, which monitors without signing transactions. Missing-claim
 reporting uses the sentry registry and epoch voting bitmap at the observation's
 block hash, after the configured confirmation policy. Address rotation preserves
 the sentry ID and any vote already submitted under it. A late claim stops being
@@ -487,19 +471,7 @@ submit sentry claims.
 
 ## Current limits
 
-The recipe streams and accepts the two fixed calculator groups. Accepting epoch
-two seals the empty epoch three, and the demo stops there. It does not leave a
-chain running for interactive use. With no sentries, acceptance waits the full
-staging period. The geometry, deployment, and population of players are fixed
-for this recipe.
-
-Only the honest player stores its epochs. A relaunched adversary computes its
-epochs again. The journal assumes a single writer. Before publishing a
-transaction, it removes settled nonces whose canonical receipts are at or below
-both the finalized block and the observation head. A reorg that crosses accepted
-input history or a seal fails closed, and a confirmation depth is a policy, not
-finality.
-
-The disputes run validates the Lua players against the pinned contracts. It does not
-qualify the Rust node against this emulator's uarch, whose release-pinned proof
-fixtures need their own coordinated update.
+The journal assumes a single writer. Before publishing a transaction, it removes
+settled nonces whose canonical receipts are at or below both the finalized block
+and the observation head. A reorg that crosses accepted input history or a seal
+fails closed, and a confirmation depth is a policy, not finality.
