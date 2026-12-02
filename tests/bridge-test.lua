@@ -97,6 +97,60 @@ do
     assert(not pcall(history.get_logs, history, "a"), "a non-canonical log position was accepted")
 end
 
+-- Given the head's parent hash, the history keeps its logs without reading the chain when the
+-- previous head is the head or its parent. A reorg after that is caught when the logs are merged,
+-- which forgets everything. Any other previous head is checked against the chain.
+do
+    local log_history = require("crisium.log-history")
+    local canonical, stream, checks = {}, {}, 0
+    local function add(number, block_hash)
+        stream[#stream + 1] = { blockNumber = string.format("0x%x", number), blockHash = block_hash, logIndex = "0x0" }
+        canonical[number] = block_hash
+    end
+    local chain = {
+        is_canonical = function(_, number, block_hash)
+            checks = checks + 1
+            return canonical[number] == block_hash
+        end,
+        logs = function(_, _, last_block, first_block)
+            local result = {}
+            for _, item in ipairs(stream) do
+                local number = tonumber(item.blockNumber)
+                if number >= first_block and number <= last_block and canonical[number] == item.blockHash then
+                    result[#result + 1] = item
+                end
+            end
+            return result
+        end,
+    }
+    local history = log_history.new(chain)
+    add(1, "a1")
+    canonical[4], canonical[5] = "h4", "h5"
+    history:observe(5, "h5", "h4")
+    assert(#history:merge(history:get_logs("a")) == 1)
+    checks = 0
+    history:observe(5, "h5", "h4")
+    add(6, "a6")
+    history:observe(6, "a6", "h5")
+    assert(checks == 0, "the history read a previous head the head descends from")
+    assert(#history:merge(history:get_logs("a")) == 2 and checks == 1)
+    -- The parent does not match, so the previous head is checked, and it is no longer canonical.
+    canonical[6] = nil
+    add(6, "r6")
+    canonical[7] = "h7"
+    checks = 0
+    history:observe(7, "h7", "x6")
+    local logs = history:merge(history:get_logs("a"))
+    assert(#logs == 2 and logs[2].blockHash == "r6", "the reorg kept a replaced log")
+    assert(checks > 1, "the history skipped the check of a previous head of another branch")
+    -- The head follows the previous head, but a reorg replaces both before the logs are merged.
+    canonical[8] = "h8"
+    history:observe(8, "h8", "h7")
+    canonical[7], canonical[8] = "s7", "s8"
+    assert(history:merge(history:get_logs("a")) == nil, "a reorg after the observation went unnoticed")
+    assert(history.head == nil, "the history kept logs after a reorg")
+end
+
 -- The log history halves its page when a request fails and doubles it after one succeeds. A
 -- failure on a single block is raised, keeping the pages fetched before it.
 do
@@ -1098,10 +1152,10 @@ do
     function source.rpc(_, method, args)
         assert(method == "eth_getBlockByNumber")
         local n = ({ latest = 40, safe = 30, finalized = 20 })[args[1]] or tonumber(args[1])
-        return { number = string.format("0x%x", n), hash = "block" .. n }
+        return { number = string.format("0x%x", n), hash = "block" .. n, parentHash = "block" .. (n - 1) }
     end
-    local n, h, tip = source:head(4)
-    assert(n == 36 and h == "block36" and tip == 40)
+    local n, h, tip, _, parent_hash = source:head(4)
+    assert(n == 36 and h == "block36" and tip == 40 and parent_hash == "block35")
     assert(source:head(64) == 0)
     assert(source:head(0) == 40)
     assert(source:head("safe") == 30 and source:head("finalized") == 20)

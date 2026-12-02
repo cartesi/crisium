@@ -128,7 +128,7 @@ function methods:head(policy)
         assert(block ~= json.null, "observation block unavailable: " .. selector)
     end
     assert(tonumber(block.number) <= number, "observation block is ahead of sampled tip")
-    return assert(tonumber(block.number)), assert(block.hash), number, assert(tip.hash)
+    return assert(tonumber(block.number)), assert(block.hash), number, assert(tip.hash), block.parentHash
 end
 
 function methods:is_canonical(number, hash)

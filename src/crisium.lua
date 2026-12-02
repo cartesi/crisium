@@ -489,12 +489,14 @@ local function new_player(dapp, outputs_frontier, epoch_directory, checkpoint_di
 end
 
 -- The consensus's seals come from a history, which pages its requests and fetches only the blocks
--- it has not seen.
+-- it has not seen. It does not merge its logs, so each observation checks that the previous head is
+-- still canonical.
 local seal_history = log_history.new(chain)
 
 -- The consensus's seal of an epoch, or nil while it is open.
 local function get_seal(number)
-    seal_history:observe(chain:head())
+    local head, hash = chain:head()
+    seal_history:observe(head, hash)
     for _, log in ipairs(seal_history:get_logs(consensus, first_block)) do
         local event = abi:event(log)
         if event and event.name == "EpochSealed" and eth.small(event.epochNumber) == number then

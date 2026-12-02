@@ -145,14 +145,14 @@ local function missing_sentry_claims(self, hash)
 end
 
 function methods:observe()
-    local head, hash, tip, tip_hash = self.chain:head(self.observation_policy)
+    local head, hash, tip, tip_hash, parent_hash = self.chain:head(self.observation_policy)
     if self.seal_block then
         assert(self.chain:is_canonical(self.seal_block, self.seal_hash), "stable epoch seal was reorganized")
     end
     -- Logs come from the history, which fetches only the blocks it has not seen. A rejected
     -- observation resets it, so the next one fetches everything again.
     local history = self.history
-    history:observe(head, hash)
+    history:observe(head, hash, parent_hash)
     local addresses = { self.factory, self.consensus, self.root }
     local first_blocks =
         { [self.factory] = self.first_block, [self.consensus] = self.first_block, [self.root] = self.first_block }

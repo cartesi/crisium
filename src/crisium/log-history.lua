@@ -51,10 +51,20 @@ local function common_ancestor(self)
     return -1
 end
 
--- Starts an observation at head, keeping only the logs of blocks still canonical up to it.
-function methods:observe(head, hash)
+-- Starts an observation at head, keeping only the logs of blocks still canonical up to it. A caller
+-- that merges its logs passes the head's parent hash. When the previous head is then the head or its
+-- parent, the history keeps every log without reading the chain: the previous head is an ancestor of
+-- the head, so merge's check that the head is still canonical covers it.
+function methods:observe(head, hash, parent_hash)
     if self.head then
-        rewind(self, math.min(common_ancestor(self), head))
+        local follows = parent_hash
+            and (
+                (self.head == head and self.head_hash == hash)
+                or (self.head == head - 1 and self.head_hash == parent_hash)
+            )
+        if not follows then
+            rewind(self, math.min(common_ancestor(self), head))
+        end
     end
     self.head, self.head_hash = head, hash
 end

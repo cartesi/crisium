@@ -18,11 +18,11 @@ function methods:poll()
         assert(self.chain:is_canonical(self.seal_block, self.seal_hash), "stable epoch seal was reorganized")
         return self.dispute
     end
-    local head, hash = self.chain:head(self.input_policy)
+    local head, hash, _, _, parent_hash = self.chain:head(self.input_policy)
     -- Logs come from the history, which fetches only the blocks it has not seen. A rejected
     -- observation resets it, so the next one fetches everything again.
     local history = self.history
-    history:observe(head, hash)
+    history:observe(head, hash, parent_hash)
     local logs = {}
     for _, address in ipairs({ self.input_box, self.consensus }) do
         local address_logs = history:get_logs(address, self.first_input_block, self.topics[address])
