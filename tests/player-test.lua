@@ -209,7 +209,7 @@ end
 
 -- A no-rollback player over the test machine.
 local function new_no_rollback_player(geometry, machine)
-    local new_no_rollback = require("adversary.no-rollback")
+    local new_no_rollback = require("crisium.adversary.no-rollback")
     return with_test_machine(function(dapp_contract, driver)
         return new_no_rollback(dapp_contract, { driver = driver })
     end, geometry, machine)

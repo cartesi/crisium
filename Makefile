@@ -291,9 +291,18 @@ CRISIUM_TO_LUA_PATH= \
     src/crisium/signer.lua \
     src/crisium/transactions.lua \
     src/crisium/websocket.lua
+# The scripted adversaries, which install-adversaries adds for --player
+ADVERSARY_TO_LUA_PATH= \
+    src/crisium/adversary/dishonest-player.lua \
+    src/crisium/adversary/fabulist.lua \
+    src/crisium/adversary/forger.lua \
+    src/crisium/adversary/idle.lua \
+    src/crisium/adversary/no-rollback.lua \
+    src/crisium/adversary/tamperer.lua \
+    src/crisium/adversary/vandal.lua
 
-.PHONY: install install-lua-libs install-bins
-$(BIN_INSTALL_PATH) $(LUA_INSTALL_PATH)/crisium:
+.PHONY: install install-lua-libs install-bins install-adversaries
+$(BIN_INSTALL_PATH) $(LUA_INSTALL_PATH)/crisium $(LUA_INSTALL_PATH)/crisium/adversary:
 	mkdir -m 0755 -p $@
 
 install-lua-libs: $(LUA_INSTALL_PATH)/crisium
@@ -306,6 +315,9 @@ install-bins: $(BIN_INSTALL_PATH)
 	$(INSTALL_EXEC) src/crisium-avert.sh $(BIN_INSTALL_PATH)
 
 install: install-lua-libs install-bins
+
+install-adversaries: $(LUA_INSTALL_PATH)/crisium/adversary
+	$(INSTALL_FILE) $(ADVERSARY_TO_LUA_PATH) $(LUA_INSTALL_PATH)/crisium/adversary
 
 # Also removes the fixture application's build
 clean:

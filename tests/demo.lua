@@ -82,22 +82,22 @@ local function get_checkpoint_directory(number)
 end
 
 -- Every player runs as its own process, with the first epoch it plays. A scripted adversary replaces
--- the honest player with its module in tests/adversary. The adversaries play the fixture epochs and
+-- the honest player with its module in crisium.adversary. The adversaries play the fixture epochs and
 -- leave the cleanup transactions to the honest player.
 local players = { { label = "honest", first_epoch = 0 } }
 if mode ~= "smoke" then
     for _, player in ipairs({
-        { label = "vandal", player = "adversary.vandal" },
+        { label = "vandal", player = "crisium.adversary.vandal" },
         {
             label = "tamperer",
-            player = "adversary.tamperer:2:" .. (fs.read_file("input-2-notice"):gsub(" ", ":")) .. ":42",
+            player = "crisium.adversary.tamperer:2:" .. (fs.read_file("input-2-notice"):gsub(" ", ":")) .. ":42",
         },
-        { label = "fabulist", player = "adversary.fabulist:2:forged-input-2.bin" },
-        { label = "forger", player = "adversary.forger:2:forged-input-2.bin" },
+        { label = "fabulist", player = "crisium.adversary.fabulist:2:forged-input-2.bin" },
+        { label = "forger", player = "crisium.adversary.forger:2:forged-input-2.bin" },
         -- Claims the state a rejected input leaves, so it disputes the rejection
-        { label = "no-rollback", player = "adversary.no-rollback" },
-        { label = "vandal_1", player = "adversary.vandal" },
-        { label = "vandal_2", player = "adversary.vandal" },
+        { label = "no-rollback", player = "crisium.adversary.no-rollback" },
+        { label = "vandal_1", player = "crisium.adversary.vandal" },
+        { label = "vandal_2", player = "crisium.adversary.vandal" },
     }) do
         player.first_epoch, player.cleanup = 1, "no"
         players[#players + 1] = player

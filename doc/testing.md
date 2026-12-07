@@ -13,7 +13,7 @@ Dave deployment. The README lists the make targets that run each suite.
 | [demo.sh](../tests/demo.sh) | Prepare the run directory and keystores, and start and stop Anvil |
 | [deploy.lua](../tests/deploy.lua) | Deploy Dave's contracts and the application, for the demo and the proof tests |
 | [demo.lua](../tests/demo.lua) | The harness. Launch the players, post inputs, mine, and check each epoch's outcome |
-| [adversary/](../tests/adversary/) | The scripted adversaries, one module each, built on the same player with the ephemeral driver. Tests run them with `--player` |
+| [adversary/](../src/crisium/adversary/) | The scripted adversaries, one module each, built on the same player with the ephemeral driver. Tests run them with `--player` |
 | [fixture/](../tests/fixture/) | The fixture application, and the script that stores its template and inputs |
 | [player-test.lua](../tests/player-test.lua) | The player with synthetic state, and against the fixture machines |
 | [player-machine-test.sh](../tests/player-machine-test.sh) | Compute the fixture's computation hashes with the CLI and run player-test.lua against them |

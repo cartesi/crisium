@@ -7,7 +7,7 @@ local cartesi = require("cartesi")
 local hash_tree = require("cartesi.hash-tree")
 local prt = require("crisium.player")
 local ephemeral_driver = require("crisium.ephemeral-driver")
-local dishonest_player = require("adversary.dishonest-player")
+local dishonest_player = require("crisium.adversary.dishonest-player")
 local umin = prt.umin
 local is_target_mcycle = prt.is_target_mcycle
 

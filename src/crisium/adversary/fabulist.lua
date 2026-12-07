@@ -5,7 +5,7 @@ local cartesi = require("cartesi")
 local fs = require("cartesi.filesystem")
 local hash_tree = require("cartesi.hash-tree")
 local prt = require("crisium.player")
-local dishonest_player = require("adversary.dishonest-player")
+local dishonest_player = require("crisium.adversary.dishonest-player")
 local is_at_fixed_point = prt.is_at_fixed_point
 
 -- Private insertion helpers for the fabricated stream. Honest builders use the forest API

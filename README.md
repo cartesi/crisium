@@ -22,7 +22,9 @@ make install PREFIX=/usr/local
 ```
 
 This installs the `crisium` command and `crisium-avert.sh` in `PREFIX/bin`, and the Lua modules in
-`PREFIX/share/lua/5.4`. `DESTDIR` stages the installation for a package.
+`PREFIX/share/lua/5.4`. `DESTDIR` stages the installation for a package. `make install-adversaries` also installs
+the scripted adversaries the tests use, as the modules `crisium.adversary.*`, which a validator runs with
+`--player`.
 
 crisium reads the ABIs of Dave's contracts from the directory given as `--dave`, a Dave checkout at the release
 `dependencies.lock` pins, with the `out` directories that Dave's `just build-smart-contracts` leaves in
