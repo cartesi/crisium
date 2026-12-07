@@ -17,6 +17,7 @@ Dave deployment. The README lists the make targets that run each suite.
 | [fixture/](../tests/fixture/) | The fixture application, and the script that stores its template and inputs |
 | [player-test.lua](../tests/player-test.lua) | The player with synthetic state, and against the fixture machines |
 | [player-machine-test.sh](../tests/player-machine-test.sh) | Compute the fixture's computation hashes with the CLI and run player-test.lua against them |
+| [release-test.sh](../tests/release-test.sh) | Install the release tarball, load every module it installs, and run the crisium command up to its first RPC call |
 | [bridge-test.lua](../tests/bridge-test.lua) | Encoding, scheduling, log history, input streaming, and process-boundary fixtures |
 | [transactions-test.lua](../tests/transactions-test.lua) | Gas surges, dropped transactions, cancellation, journal reload, and nonce reorgs |
 | [proof-test.lua](../tests/proof-test.lua) | Native and Solidity transition verification over the fixture inputs |

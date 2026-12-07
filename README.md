@@ -26,6 +26,10 @@ This installs the `crisium` command and `crisium-avert.sh` in `PREFIX/bin`, the 
 installation for a package. `make install-adversaries` also installs the scripted adversaries the tests use, as the
 modules `crisium.adversary.*`, which a validator runs with `--player`.
 
+Each release attaches `crisium.tar.gz`, the installation that `make install` and `make install-adversaries` stage
+under `/usr`, with its SHA-256 checksum in the release notes, and the `dependencies.lock` it was tested with.
+`make release-tarball` makes it in `build`, with GNU tar.
+
 The ABIs come from the Dave release `dependencies.lock` pins, and are kept in `contracts/dave`. After a change to
 that release, `make prt-image-exec CONTAINER_COMMAND='make update-dave-abis'` writes them again from the PRT image's
 build of Dave, and `check-dave-abis` fails while they differ. `--dave` replaces them with the ones in a Dave
@@ -91,13 +95,14 @@ so an emulator whose uarch changed is tested with the step that matches it.
 
 | Target | Runs |
 | --- | --- |
-| `test` | The Lua checks, the bridge, transaction, proof and player tests, and the smoke demo, for every commit |
+| `test` | The Lua checks, the check of Dave's ABIs, the release tarball test, the bridge, transaction, proof and player tests, and the smoke demo, for every commit |
 | `test-end-to-end` | The demo with disputes, with a restart and with a reorg, for changes to persistence or the bridge, and before releases |
 | `test-prt-bridge` | The demo with the current sources on the host, with only Anvil in the PRT image |
 | `test-prt-bridge-unit` | The bridge tests |
 | `test-prt-transactions` | The transaction tests, on Anvil |
 | `test-prt-proofs` | The proof tests, on a chain of their own |
 | `test-player` | The player tests, with synthetic state and then against the fixture machines |
+| `test-release-tarball` | Make the release tarball in the PRT image, then install it in a fresh container and run it |
 
 The tests run in the PRT image with the current sources. `test-prt-bridge`, and `test-player` with `HOST=yes`, run on
 the host instead, with the installed emulator, which must be the release `dependencies.lock` pins, or with the build

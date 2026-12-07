@@ -250,13 +250,14 @@ check-format-lua:
 check-lua:
 	luacheck .
 
-# The tests in two tiers. test, for every commit, runs the Lua checks, the check of Dave's ABIs, the bridge,
-# transaction, proof and player tests, and the smoke demo, in about three minutes. test-end-to-end runs the demo
-# with disputes, with a restart and with a reorg, in about ten minutes, for changes to persistence or the bridge
-# and before releases. Variables given on the command line, such as PRT_TMPDIR, reach each target.
+# The tests in two tiers. test, for every commit, runs the Lua checks, the check of Dave's ABIs, the release
+# tarball test, the bridge, transaction, proof and player tests, and the smoke demo, in about three minutes.
+# test-end-to-end runs the demo with disputes, with a restart and with a reorg, in about ten minutes, for
+# changes to persistence or the bridge and before releases. Variables given on the command line, such as PRT_TMPDIR, reach each target.
 .PHONY: test test-end-to-end
 test:
 	$(MAKE) prt-image-exec CONTAINER_COMMAND='make check-format-lua check-lua check-dave-abis'
+	$(MAKE) test-release-tarball
 	$(MAKE) test-prt-bridge-unit
 	$(MAKE) test-prt-transactions
 	$(MAKE) test-prt-proofs
@@ -355,6 +356,27 @@ check-dave-abis:
 	$(MAKE) -s update-dave-abis DAVE_ABI_DIR=$$directory && \
 	diff -r $(DAVE_ABI_DIR) $$directory; \
 	status=$$?; rm -rf $$directory; exit $$status
+
+# The release tarball, the tree make install and make install-adversaries stage under /usr, with its
+# SHA-256 checksum next to it. Owners, modes and times are fixed, so the same sources make the same
+# tarball. It needs GNU tar, so make it in the PRT image, for example
+# make prt-image-exec CONTAINER_COMMAND='make release-tarball'. test-release-tarball makes it there and
+# checks it in a fresh container of the PRT image.
+RELEASE_DIR= build/release
+RELEASE_TARBALL= build/crisium.tar.gz
+
+.PHONY: release-tarball test-release-tarball
+release-tarball:
+	rm -rf $(RELEASE_DIR)
+	$(MAKE) install install-adversaries DESTDIR=$(abspath $(RELEASE_DIR)) PREFIX=/usr
+	tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner --mode=go-w,a+rX \
+	    -C $(RELEASE_DIR) -cf - usr | gzip -n > $(RELEASE_TARBALL)
+	cd $(dir $(RELEASE_TARBALL)) && sha256sum $(notdir $(RELEASE_TARBALL)) > $(notdir $(RELEASE_TARBALL)).sha256
+
+test-release-tarball:
+	$(MAKE) prt-image-exec CONTAINER_COMMAND='make release-tarball'
+	docker run --rm $(DOCKER_PLATFORM) --entrypoint bash -v "$(CURDIR):/work:ro" -w /work \
+	    $(PRT_IMAGE):$(TAG) tests/release-test.sh $(RELEASE_TARBALL)
 
 # Also removes the fixture application's build
 clean:

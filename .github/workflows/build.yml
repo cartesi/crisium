@@ -27,7 +27,7 @@ jobs:
           compression-level: 0
           retention-days: 1
 
-  # Formatting and lint do not depend on the architecture.
+  # Formatting, lint, the ABIs and the release tarball do not depend on the architecture.
   check:
     name: Check format and lint
     needs: build
@@ -47,6 +47,17 @@ jobs:
 
       - name: Check the ABIs of Dave's contracts
         run: make prt-image-exec CONTAINER_COMMAND='make check-dave-abis'
+
+      - name: Make and test the release tarball
+        run: make test-release-tarball
+
+      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          name: release-tarball
+          path: |
+            build/crisium.tar.gz
+            build/crisium.tar.gz.sha256
+          retention-days: 1
 
   test:
     name: Test (${{ matrix.platform.arch }})
@@ -128,3 +139,31 @@ jobs:
           name: demo-${{ matrix.demo.name }}-${{ matrix.platform.arch }}
           path: cache/prt-chain
           retention-days: 7
+
+  # A tag push attaches the release tarball and dependencies.lock, which pins the releases crisium was tested
+  # with, to a draft release whose notes start with the tarball's SHA-256 checksum.
+  publish:
+    name: Publish the release
+    if: ${{ startsWith(github.ref, 'refs/tags/v') }}
+    needs: [check, test, demo]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: release-tarball
+
+      - name: Write the release notes
+        run: |
+          echo "SHA-256 of crisium.tar.gz: \`$(cut -d ' ' -f 1 crisium.tar.gz.sha256)\`" > release-notes.md
+
+      - uses: softprops/action-gh-release@b4309332981a82ec1c5618f44dd2e27cc8bfbfda # v3.0.0
+        with:
+          draft: true
+          body_path: release-notes.md
+          files: |
+            crisium.tar.gz
+            dependencies.lock
