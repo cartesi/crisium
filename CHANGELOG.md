@@ -1,0 +1,30 @@
+# Changelog
+All notable changes to this project will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+crisium moved to this repository from `doc/recipes` in cartesi/machine-emulator. The changes below are relative to
+the crisium of machine-emulator v0.23.0.
+
+### Added
+- Added `make install`
+- Added the `crisium` command, which prepends the installed modules to `LUA_PATH_5_4`
+- Added the ABIs of Dave's contracts to the installation
+- Added `make install-adversaries`
+- Added the release tarball `crisium.tar.gz`
+- Added the `--player` option
+- Added the no-rollback and idle adversaries to `--player`
+- Added the `--template` option
+- Added the `--min-priority-fee` option
+
+### Changed
+- Changed `--dave` to be optional when the ABIs of Dave's contracts are installed
+- Moved the modules from `prt-*` to `crisium.*`
+- Renamed the adversaries to the modules `crisium.adversary.*`
+- Renamed `prt-supervise.sh` to `crisium-avert.sh`
+- Changed the format of epoch directories, so crisium refuses the ones that earlier versions wrote
+
+### Removed
+- Removed the `--kind` option, which `--player` replaces
