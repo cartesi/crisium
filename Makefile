@@ -250,13 +250,13 @@ check-format-lua:
 check-lua:
 	luacheck .
 
-# The tests in two tiers. test, for every commit, runs the Lua checks, the bridge, transaction, proof and
-# player tests, and the smoke demo, in about three minutes. test-end-to-end runs the demo with disputes,
-# with a restart and with a reorg, in about ten minutes, for changes to persistence or the bridge and
-# before releases. Variables given on the command line, such as PRT_TMPDIR, reach each target.
+# The tests in two tiers. test, for every commit, runs the Lua checks, the check of Dave's ABIs, the bridge,
+# transaction, proof and player tests, and the smoke demo, in about three minutes. test-end-to-end runs the demo
+# with disputes, with a restart and with a reorg, in about ten minutes, for changes to persistence or the bridge
+# and before releases. Variables given on the command line, such as PRT_TMPDIR, reach each target.
 .PHONY: test test-end-to-end
 test:
-	$(MAKE) prt-image-exec CONTAINER_COMMAND='make check-format-lua check-lua'
+	$(MAKE) prt-image-exec CONTAINER_COMMAND='make check-format-lua check-lua check-dave-abis'
 	$(MAKE) test-prt-bridge-unit
 	$(MAKE) test-prt-transactions
 	$(MAKE) test-prt-proofs
@@ -300,8 +300,20 @@ ADVERSARY_TO_LUA_PATH= \
     src/crisium/adversary/no-rollback.lua \
     src/crisium/adversary/tamperer.lua \
     src/crisium/adversary/vandal.lua
+# The ABIs of the Dave contracts crisium reads, from the Dave release dependencies.lock pins, in
+# contracts/dave with the layout --dave expects. The crisium command reads the installed copy unless given
+# --dave.
+DAVE_ABI_DIR= contracts/dave
+DAVE_RUNTIME_PATH= $(PREFIX)/share/crisium/dave
+DAVE_INSTALL_PATH= $(abspath $(DESTDIR)$(DAVE_RUNTIME_PATH))
+DAVE_ABIS= \
+    cartesi-rollups/contracts/out/Application.sol/Application.json \
+    cartesi-rollups/contracts/out/DaveConsensus.sol/DaveConsensus.json \
+    cartesi-rollups/contracts/out/InputBox.sol/InputBox.json \
+    prt/contracts/out/MultiLevelTournamentFactory.sol/MultiLevelTournamentFactory.json \
+    prt/contracts/out/Tournament.sol/Tournament.json
 
-.PHONY: install install-lua-libs install-bins install-adversaries
+.PHONY: install install-lua-libs install-bins install-dave-abis install-adversaries
 $(BIN_INSTALL_PATH) $(LUA_INSTALL_PATH)/crisium $(LUA_INSTALL_PATH)/crisium/adversary:
 	mkdir -m 0755 -p $@
 
@@ -310,14 +322,39 @@ install-lua-libs: $(LUA_INSTALL_PATH)/crisium
 	$(INSTALL_FILE) $(CRISIUM_TO_LUA_PATH) $(LUA_INSTALL_PATH)/crisium
 
 install-bins: $(BIN_INSTALL_PATH)
-	cat tools/template/crisium.template | sed 's|ARG_LUA_PATH|$(LUA_RUNTIME_PATH)/?.lua|g;s|ARG_LUA_RUNTIME_PATH|$(LUA_RUNTIME_PATH)|g' > $(BIN_INSTALL_PATH)/crisium
+	cat tools/template/crisium.template | sed 's|ARG_LUA_PATH|$(LUA_RUNTIME_PATH)/?.lua|g;s|ARG_LUA_RUNTIME_PATH|$(LUA_RUNTIME_PATH)|g;s|ARG_DAVE_PATH|$(DAVE_RUNTIME_PATH)|g' > $(BIN_INSTALL_PATH)/crisium
 	$(CHMOD_EXEC) $(BIN_INSTALL_PATH)/crisium
 	$(INSTALL_EXEC) src/crisium-avert.sh $(BIN_INSTALL_PATH)
 
-install: install-lua-libs install-bins
+install-dave-abis:
+	for abi in $(DAVE_ABIS); do \
+	    mkdir -m 0755 -p $(DAVE_INSTALL_PATH)/$$(dirname $$abi) && \
+	    $(INSTALL_FILE) $(DAVE_ABI_DIR)/$$abi $(DAVE_INSTALL_PATH)/$$abi || exit 1; \
+	done
+
+install: install-lua-libs install-bins install-dave-abis
 
 install-adversaries: $(LUA_INSTALL_PATH)/crisium/adversary
 	$(INSTALL_FILE) $(ADVERSARY_TO_LUA_PATH) $(LUA_INSTALL_PATH)/crisium/adversary
+
+# update-dave-abis writes the ABIs again from the artifacts of a Dave checkout whose contracts are built,
+# with jq, after a change to the Dave release in dependencies.lock. check-dave-abis fails when they differ.
+# Both read the PRT image's checkout by default, for example
+# make prt-image-exec CONTAINER_COMMAND='make update-dave-abis'.
+DAVE_BUILD_DIR= /opt/dave
+
+.PHONY: update-dave-abis check-dave-abis
+update-dave-abis:
+	for abi in $(DAVE_ABIS); do \
+	    mkdir -p $(DAVE_ABI_DIR)/$$(dirname $$abi) && \
+	    jq '{abi}' $(DAVE_BUILD_DIR)/$$abi > $(DAVE_ABI_DIR)/$$abi || exit 1; \
+	done
+
+check-dave-abis:
+	directory=$$(mktemp -d) && \
+	$(MAKE) -s update-dave-abis DAVE_ABI_DIR=$$directory && \
+	diff -r $(DAVE_ABI_DIR) $$directory; \
+	status=$$?; rm -rf $$directory; exit $$status
 
 # Also removes the fixture application's build
 clean:

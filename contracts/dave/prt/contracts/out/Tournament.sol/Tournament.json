@@ -1,0 +1,1535 @@
+{
+  "abi": [
+    {
+      "type": "function",
+      "name": "advanceMatch",
+      "inputs": [
+        {
+          "name": "_matchId",
+          "type": "tuple",
+          "internalType": "struct Match.Id",
+          "components": [
+            {
+              "name": "commitmentOne",
+              "type": "bytes32",
+              "internalType": "Tree.Node"
+            },
+            {
+              "name": "commitmentTwo",
+              "type": "bytes32",
+              "internalType": "Tree.Node"
+            }
+          ]
+        },
+        {
+          "name": "_leftNode",
+          "type": "bytes32",
+          "internalType": "Tree.Node"
+        },
+        {
+          "name": "_rightNode",
+          "type": "bytes32",
+          "internalType": "Tree.Node"
+        },
+        {
+          "name": "_newLeftNode",
+          "type": "bytes32",
+          "internalType": "Tree.Node"
+        },
+        {
+          "name": "_newRightNode",
+          "type": "bytes32",
+          "internalType": "Tree.Node"
+        }
+      ],
+      "outputs": [],
+      "stateMutability": "nonpayable"
+    },
+    {
+      "type": "function",
+      "name": "bisectingMatch",
+      "inputs": [
+        {
+          "name": "_matchIdHash",
+          "type": "bytes32",
+          "internalType": "Match.IdHash"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "actualPhase",
+          "type": "uint8",
+          "internalType": "enum Match.Phase"
+        },
+        {
+          "name": "value",
+          "type": "tuple",
+          "internalType": "struct ITournament.BisectingMatchView",
+          "components": [
+            {
+              "name": "revealingParent",
+              "type": "bytes32",
+              "internalType": "Tree.Node"
+            },
+            {
+              "name": "waitingLeft",
+              "type": "bytes32",
+              "internalType": "Tree.Node"
+            },
+            {
+              "name": "waitingRight",
+              "type": "bytes32",
+              "internalType": "Tree.Node"
+            },
+            {
+              "name": "segmentStartPosition",
+              "type": "uint256",
+              "internalType": "uint256"
+            },
+            {
+              "name": "segmentStartCycle",
+              "type": "uint256",
+              "internalType": "uint256"
+            },
+            {
+              "name": "currentHeight",
+              "type": "uint64",
+              "internalType": "uint64"
+            },
+            {
+              "name": "responder",
+              "type": "uint8",
+              "internalType": "enum ITournament.CommitmentSide"
+            }
+          ]
+        }
+      ],
+      "stateMutability": "view"
+    },
+    {
+      "type": "function",
+      "name": "bondRecovery",
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "disposition",
+          "type": "uint8",
+          "internalType": "enum ITournament.BondDisposition"
+        },
+        {
+          "name": "claimer",
+          "type": "address",
+          "internalType": "address"
+        },
+        {
+          "name": "payment",
+          "type": "uint256",
+          "internalType": "uint256"
+        }
+      ],
+      "stateMutability": "view"
+    },
+    {
+      "type": "function",
+      "name": "bondValue",
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "",
+          "type": "uint256",
+          "internalType": "uint256"
+        }
+      ],
+      "stateMutability": "view"
+    },
+    {
+      "type": "function",
+      "name": "classifyMatchTimeout",
+      "inputs": [
+        {
+          "name": "_matchId",
+          "type": "tuple",
+          "internalType": "struct Match.Id",
+          "components": [
+            {
+              "name": "commitmentOne",
+              "type": "bytes32",
+              "internalType": "Tree.Node"
+            },
+            {
+              "name": "commitmentTwo",
+              "type": "bytes32",
+              "internalType": "Tree.Node"
+            }
+          ]
+        }
+      ],
+      "outputs": [
+        {
+          "name": "actualPhase",
+          "type": "uint8",
+          "internalType": "enum Match.Phase"
+        },
+        {
+          "name": "outcome",
+          "type": "uint8",
+          "internalType": "enum ITournament.MatchTimeoutOutcome"
+        },
+        {
+          "name": "deferredCharge",
+          "type": "uint64",
+          "internalType": "Time.Duration"
+        }
+      ],
+      "stateMutability": "view"
+    },
+    {
+      "type": "function",
+      "name": "commitmentStanding",
+      "inputs": [
+        {
+          "name": "_commitmentRoot",
+          "type": "bytes32",
+          "internalType": "Tree.Node"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "standing",
+          "type": "tuple",
+          "internalType": "struct ITournament.CommitmentStandingView",
+          "components": [
+            {
+              "name": "joined",
+              "type": "bool",
+              "internalType": "bool"
+            },
+            {
+              "name": "finalState",
+              "type": "bytes32",
+              "internalType": "Machine.Hash"
+            },
+            {
+              "name": "claimer",
+              "type": "address",
+              "internalType": "address"
+            },
+            {
+              "name": "clockRunning",
+              "type": "bool",
+              "internalType": "bool"
+            },
+            {
+              "name": "clockDeadline",
+              "type": "uint64",
+              "internalType": "Time.Instant"
+            },
+            {
+              "name": "clockAllowance",
+              "type": "uint64",
+              "internalType": "Time.Duration"
+            }
+          ]
+        }
+      ],
+      "stateMutability": "view"
+    },
+    {
+      "type": "function",
+      "name": "eliminateInnerTournament",
+      "inputs": [
+        {
+          "name": "_childTournament",
+          "type": "address",
+          "internalType": "contract ITournament"
+        }
+      ],
+      "outputs": [],
+      "stateMutability": "nonpayable"
+    },
+    {
+      "type": "function",
+      "name": "eliminateMatchByTimeout",
+      "inputs": [
+        {
+          "name": "_matchId",
+          "type": "tuple",
+          "internalType": "struct Match.Id",
+          "components": [
+            {
+              "name": "commitmentOne",
+              "type": "bytes32",
+              "internalType": "Tree.Node"
+            },
+            {
+              "name": "commitmentTwo",
+              "type": "bytes32",
+              "internalType": "Tree.Node"
+            }
+          ]
+        }
+      ],
+      "outputs": [],
+      "stateMutability": "nonpayable"
+    },
+    {
+      "type": "function",
+      "name": "getCommitmentJoinedCount",
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "",
+          "type": "uint256",
+          "internalType": "uint256"
+        }
+      ],
+      "stateMutability": "view"
+    },
+    {
+      "type": "function",
+      "name": "getLeafMatchSealedCount",
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "",
+          "type": "uint256",
+          "internalType": "uint256"
+        }
+      ],
+      "stateMutability": "view"
+    },
+    {
+      "type": "function",
+      "name": "getMatchAdvancedCount",
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "",
+          "type": "uint256",
+          "internalType": "uint256"
+        }
+      ],
+      "stateMutability": "view"
+    },
+    {
+      "type": "function",
+      "name": "getMatchCreatedCount",
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "",
+          "type": "uint256",
+          "internalType": "uint256"
+        }
+      ],
+      "stateMutability": "view"
+    },
+    {
+      "type": "function",
+      "name": "getMatchDeletedCount",
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "",
+          "type": "uint256",
+          "internalType": "uint256"
+        }
+      ],
+      "stateMutability": "view"
+    },
+    {
+      "type": "function",
+      "name": "getNewInnerTournamentCount",
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "",
+          "type": "uint256",
+          "internalType": "uint256"
+        }
+      ],
+      "stateMutability": "view"
+    },
+    {
+      "type": "function",
+      "name": "innerResult",
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "value",
+          "type": "tuple",
+          "internalType": "struct ITournament.InnerResultView",
+          "components": [
+            {
+              "name": "disposition",
+              "type": "uint8",
+              "internalType": "enum ITournament.InnerTournamentDisposition"
+            },
+            {
+              "name": "parentCommitment",
+              "type": "bytes32",
+              "internalType": "Tree.Node"
+            },
+            {
+              "name": "pausedAllowance",
+              "type": "uint64",
+              "internalType": "Time.Duration"
+            }
+          ]
+        }
+      ],
+      "stateMutability": "view"
+    },
+    {
+      "type": "function",
+      "name": "joinTournament",
+      "inputs": [
+        {
+          "name": "_finalState",
+          "type": "bytes32",
+          "internalType": "Machine.Hash"
+        },
+        {
+          "name": "_proof",
+          "type": "bytes32[]",
+          "internalType": "bytes32[]"
+        },
+        {
+          "name": "_leftNode",
+          "type": "bytes32",
+          "internalType": "Tree.Node"
+        },
+        {
+          "name": "_rightNode",
+          "type": "bytes32",
+          "internalType": "Tree.Node"
+        }
+      ],
+      "outputs": [],
+      "stateMutability": "payable"
+    },
+    {
+      "type": "function",
+      "name": "readyToSealMatch",
+      "inputs": [
+        {
+          "name": "_matchIdHash",
+          "type": "bytes32",
+          "internalType": "Match.IdHash"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "actualPhase",
+          "type": "uint8",
+          "internalType": "enum Match.Phase"
+        },
+        {
+          "name": "value",
+          "type": "tuple",
+          "internalType": "struct ITournament.ReadyToSealMatchView",
+          "components": [
+            {
+              "name": "revealingParent",
+              "type": "bytes32",
+              "internalType": "Tree.Node"
+            },
+            {
+              "name": "waitingLeft",
+              "type": "bytes32",
+              "internalType": "Tree.Node"
+            },
+            {
+              "name": "waitingRight",
+              "type": "bytes32",
+              "internalType": "Tree.Node"
+            },
+            {
+              "name": "segmentStartPosition",
+              "type": "uint256",
+              "internalType": "uint256"
+            },
+            {
+              "name": "segmentStartCycle",
+              "type": "uint256",
+              "internalType": "uint256"
+            },
+            {
+              "name": "responder",
+              "type": "uint8",
+              "internalType": "enum ITournament.CommitmentSide"
+            }
+          ]
+        }
+      ],
+      "stateMutability": "view"
+    },
+    {
+      "type": "function",
+      "name": "sealInnerMatchAndCreateInnerTournament",
+      "inputs": [
+        {
+          "name": "_matchId",
+          "type": "tuple",
+          "internalType": "struct Match.Id",
+          "components": [
+            {
+              "name": "commitmentOne",
+              "type": "bytes32",
+              "internalType": "Tree.Node"
+            },
+            {
+              "name": "commitmentTwo",
+              "type": "bytes32",
+              "internalType": "Tree.Node"
+            }
+          ]
+        },
+        {
+          "name": "_leftLeaf",
+          "type": "bytes32",
+          "internalType": "Tree.Node"
+        },
+        {
+          "name": "_rightLeaf",
+          "type": "bytes32",
+          "internalType": "Tree.Node"
+        },
+        {
+          "name": "_agreeHash",
+          "type": "bytes32",
+          "internalType": "Machine.Hash"
+        },
+        {
+          "name": "_agreeHashProof",
+          "type": "bytes32[]",
+          "internalType": "bytes32[]"
+        }
+      ],
+      "outputs": [],
+      "stateMutability": "nonpayable"
+    },
+    {
+      "type": "function",
+      "name": "sealLeafMatch",
+      "inputs": [
+        {
+          "name": "_matchId",
+          "type": "tuple",
+          "internalType": "struct Match.Id",
+          "components": [
+            {
+              "name": "commitmentOne",
+              "type": "bytes32",
+              "internalType": "Tree.Node"
+            },
+            {
+              "name": "commitmentTwo",
+              "type": "bytes32",
+              "internalType": "Tree.Node"
+            }
+          ]
+        },
+        {
+          "name": "_leftLeaf",
+          "type": "bytes32",
+          "internalType": "Tree.Node"
+        },
+        {
+          "name": "_rightLeaf",
+          "type": "bytes32",
+          "internalType": "Tree.Node"
+        },
+        {
+          "name": "_agreeHash",
+          "type": "bytes32",
+          "internalType": "Machine.Hash"
+        },
+        {
+          "name": "_agreeHashProof",
+          "type": "bytes32[]",
+          "internalType": "bytes32[]"
+        }
+      ],
+      "outputs": [],
+      "stateMutability": "nonpayable"
+    },
+    {
+      "type": "function",
+      "name": "sealedMatch",
+      "inputs": [
+        {
+          "name": "_matchIdHash",
+          "type": "bytes32",
+          "internalType": "Match.IdHash"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "actualPhase",
+          "type": "uint8",
+          "internalType": "enum Match.Phase"
+        },
+        {
+          "name": "value",
+          "type": "tuple",
+          "internalType": "struct ITournament.SealedMatchView",
+          "components": [
+            {
+              "name": "agreeState",
+              "type": "bytes32",
+              "internalType": "Machine.Hash"
+            },
+            {
+              "name": "divergencePosition",
+              "type": "uint256",
+              "internalType": "uint256"
+            },
+            {
+              "name": "divergenceCycle",
+              "type": "uint256",
+              "internalType": "uint256"
+            },
+            {
+              "name": "finalStateOne",
+              "type": "bytes32",
+              "internalType": "Machine.Hash"
+            },
+            {
+              "name": "finalStateTwo",
+              "type": "bytes32",
+              "internalType": "Machine.Hash"
+            }
+          ]
+        }
+      ],
+      "stateMutability": "view"
+    },
+    {
+      "type": "function",
+      "name": "supportsInterface",
+      "inputs": [
+        {
+          "name": "interfaceId",
+          "type": "bytes4",
+          "internalType": "bytes4"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "",
+          "type": "bool",
+          "internalType": "bool"
+        }
+      ],
+      "stateMutability": "view"
+    },
+    {
+      "type": "function",
+      "name": "tournamentDescriptor",
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "descriptor",
+          "type": "tuple",
+          "internalType": "struct ITournament.TournamentDescriptor",
+          "components": [
+            {
+              "name": "initialHash",
+              "type": "bytes32",
+              "internalType": "Machine.Hash"
+            },
+            {
+              "name": "baseCycle",
+              "type": "uint256",
+              "internalType": "uint256"
+            },
+            {
+              "name": "log2Stride",
+              "type": "uint64",
+              "internalType": "uint64"
+            },
+            {
+              "name": "height",
+              "type": "uint64",
+              "internalType": "uint64"
+            },
+            {
+              "name": "level",
+              "type": "uint64",
+              "internalType": "uint64"
+            },
+            {
+              "name": "kind",
+              "type": "uint8",
+              "internalType": "enum ITournament.TournamentKind"
+            },
+            {
+              "name": "startInstant",
+              "type": "uint64",
+              "internalType": "Time.Instant"
+            },
+            {
+              "name": "allowance",
+              "type": "uint64",
+              "internalType": "Time.Duration"
+            }
+          ]
+        }
+      ],
+      "stateMutability": "view"
+    },
+    {
+      "type": "function",
+      "name": "tournamentStanding",
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "standing",
+          "type": "tuple",
+          "internalType": "struct ITournament.TournamentStandingView",
+          "components": [
+            {
+              "name": "standing",
+              "type": "uint8",
+              "internalType": "enum ITournament.TournamentStanding"
+            },
+            {
+              "name": "acceptsJoins",
+              "type": "bool",
+              "internalType": "bool"
+            },
+            {
+              "name": "hasCandidate",
+              "type": "bool",
+              "internalType": "bool"
+            },
+            {
+              "name": "candidate",
+              "type": "bytes32",
+              "internalType": "Tree.Node"
+            },
+            {
+              "name": "finalState",
+              "type": "bytes32",
+              "internalType": "Machine.Hash"
+            },
+            {
+              "name": "parentCommitment",
+              "type": "bytes32",
+              "internalType": "Tree.Node"
+            },
+            {
+              "name": "finishedAt",
+              "type": "uint64",
+              "internalType": "Time.Instant"
+            },
+            {
+              "name": "winnerExpiresAt",
+              "type": "uint64",
+              "internalType": "Time.Instant"
+            }
+          ]
+        }
+      ],
+      "stateMutability": "view"
+    },
+    {
+      "type": "function",
+      "name": "tryRecoveringBond",
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "",
+          "type": "bool",
+          "internalType": "bool"
+        }
+      ],
+      "stateMutability": "nonpayable"
+    },
+    {
+      "type": "function",
+      "name": "winInnerTournament",
+      "inputs": [
+        {
+          "name": "_childTournament",
+          "type": "address",
+          "internalType": "contract ITournament"
+        },
+        {
+          "name": "_leftNode",
+          "type": "bytes32",
+          "internalType": "Tree.Node"
+        },
+        {
+          "name": "_rightNode",
+          "type": "bytes32",
+          "internalType": "Tree.Node"
+        }
+      ],
+      "outputs": [],
+      "stateMutability": "nonpayable"
+    },
+    {
+      "type": "function",
+      "name": "winLeafMatch",
+      "inputs": [
+        {
+          "name": "_matchId",
+          "type": "tuple",
+          "internalType": "struct Match.Id",
+          "components": [
+            {
+              "name": "commitmentOne",
+              "type": "bytes32",
+              "internalType": "Tree.Node"
+            },
+            {
+              "name": "commitmentTwo",
+              "type": "bytes32",
+              "internalType": "Tree.Node"
+            }
+          ]
+        },
+        {
+          "name": "_leftNode",
+          "type": "bytes32",
+          "internalType": "Tree.Node"
+        },
+        {
+          "name": "_rightNode",
+          "type": "bytes32",
+          "internalType": "Tree.Node"
+        },
+        {
+          "name": "proofs",
+          "type": "bytes",
+          "internalType": "bytes"
+        }
+      ],
+      "outputs": [],
+      "stateMutability": "nonpayable"
+    },
+    {
+      "type": "function",
+      "name": "winMatchByTimeout",
+      "inputs": [
+        {
+          "name": "_matchId",
+          "type": "tuple",
+          "internalType": "struct Match.Id",
+          "components": [
+            {
+              "name": "commitmentOne",
+              "type": "bytes32",
+              "internalType": "Tree.Node"
+            },
+            {
+              "name": "commitmentTwo",
+              "type": "bytes32",
+              "internalType": "Tree.Node"
+            }
+          ]
+        },
+        {
+          "name": "_leftNode",
+          "type": "bytes32",
+          "internalType": "Tree.Node"
+        },
+        {
+          "name": "_rightNode",
+          "type": "bytes32",
+          "internalType": "Tree.Node"
+        }
+      ],
+      "outputs": [],
+      "stateMutability": "nonpayable"
+    },
+    {
+      "type": "event",
+      "name": "BondRecovered",
+      "inputs": [
+        {
+          "name": "commitment",
+          "type": "bytes32",
+          "indexed": true,
+          "internalType": "Tree.Node"
+        },
+        {
+          "name": "claimer",
+          "type": "address",
+          "indexed": true,
+          "internalType": "address"
+        },
+        {
+          "name": "payment",
+          "type": "uint256",
+          "indexed": false,
+          "internalType": "uint256"
+        },
+        {
+          "name": "burned",
+          "type": "uint256",
+          "indexed": false,
+          "internalType": "uint256"
+        }
+      ],
+      "anonymous": false
+    },
+    {
+      "type": "event",
+      "name": "CommitmentJoined",
+      "inputs": [
+        {
+          "name": "commitment",
+          "type": "bytes32",
+          "indexed": true,
+          "internalType": "Tree.Node"
+        },
+        {
+          "name": "finalStateHash",
+          "type": "bytes32",
+          "indexed": false,
+          "internalType": "Machine.Hash"
+        },
+        {
+          "name": "submitter",
+          "type": "address",
+          "indexed": true,
+          "internalType": "address"
+        }
+      ],
+      "anonymous": false
+    },
+    {
+      "type": "event",
+      "name": "LeafMatchSealed",
+      "inputs": [
+        {
+          "name": "matchIdHash",
+          "type": "bytes32",
+          "indexed": true,
+          "internalType": "Match.IdHash"
+        },
+        {
+          "name": "one",
+          "type": "bytes32",
+          "indexed": false,
+          "internalType": "Tree.Node"
+        },
+        {
+          "name": "two",
+          "type": "bytes32",
+          "indexed": false,
+          "internalType": "Tree.Node"
+        },
+        {
+          "name": "agreeState",
+          "type": "bytes32",
+          "indexed": false,
+          "internalType": "Machine.Hash"
+        },
+        {
+          "name": "divergencePosition",
+          "type": "uint256",
+          "indexed": false,
+          "internalType": "uint256"
+        },
+        {
+          "name": "finalStateOne",
+          "type": "bytes32",
+          "indexed": false,
+          "internalType": "Machine.Hash"
+        },
+        {
+          "name": "finalStateTwo",
+          "type": "bytes32",
+          "indexed": false,
+          "internalType": "Machine.Hash"
+        },
+        {
+          "name": "deadlineOne",
+          "type": "uint64",
+          "indexed": false,
+          "internalType": "Time.Instant"
+        },
+        {
+          "name": "deadlineTwo",
+          "type": "uint64",
+          "indexed": false,
+          "internalType": "Time.Instant"
+        },
+        {
+          "name": "eliminableAt",
+          "type": "uint64",
+          "indexed": false,
+          "internalType": "Time.Instant"
+        }
+      ],
+      "anonymous": false
+    },
+    {
+      "type": "event",
+      "name": "MatchAdvanced",
+      "inputs": [
+        {
+          "name": "matchIdHash",
+          "type": "bytes32",
+          "indexed": true,
+          "internalType": "Match.IdHash"
+        },
+        {
+          "name": "one",
+          "type": "bytes32",
+          "indexed": false,
+          "internalType": "Tree.Node"
+        },
+        {
+          "name": "two",
+          "type": "bytes32",
+          "indexed": false,
+          "internalType": "Tree.Node"
+        },
+        {
+          "name": "otherParent",
+          "type": "bytes32",
+          "indexed": false,
+          "internalType": "Tree.Node"
+        },
+        {
+          "name": "leftNode",
+          "type": "bytes32",
+          "indexed": false,
+          "internalType": "Tree.Node"
+        },
+        {
+          "name": "segmentStartPosition",
+          "type": "uint256",
+          "indexed": false,
+          "internalType": "uint256"
+        },
+        {
+          "name": "currentHeight",
+          "type": "uint64",
+          "indexed": false,
+          "internalType": "uint64"
+        },
+        {
+          "name": "responderDeadline",
+          "type": "uint64",
+          "indexed": false,
+          "internalType": "Time.Instant"
+        },
+        {
+          "name": "eliminableAt",
+          "type": "uint64",
+          "indexed": false,
+          "internalType": "Time.Instant"
+        }
+      ],
+      "anonymous": false
+    },
+    {
+      "type": "event",
+      "name": "MatchCreated",
+      "inputs": [
+        {
+          "name": "matchIdHash",
+          "type": "bytes32",
+          "indexed": true,
+          "internalType": "Match.IdHash"
+        },
+        {
+          "name": "one",
+          "type": "bytes32",
+          "indexed": true,
+          "internalType": "Tree.Node"
+        },
+        {
+          "name": "two",
+          "type": "bytes32",
+          "indexed": true,
+          "internalType": "Tree.Node"
+        },
+        {
+          "name": "leftOfTwo",
+          "type": "bytes32",
+          "indexed": false,
+          "internalType": "Tree.Node"
+        },
+        {
+          "name": "responderDeadline",
+          "type": "uint64",
+          "indexed": false,
+          "internalType": "Time.Instant"
+        },
+        {
+          "name": "eliminableAt",
+          "type": "uint64",
+          "indexed": false,
+          "internalType": "Time.Instant"
+        }
+      ],
+      "anonymous": false
+    },
+    {
+      "type": "event",
+      "name": "MatchDeleted",
+      "inputs": [
+        {
+          "name": "matchIdHash",
+          "type": "bytes32",
+          "indexed": true,
+          "internalType": "Match.IdHash"
+        },
+        {
+          "name": "one",
+          "type": "bytes32",
+          "indexed": true,
+          "internalType": "Tree.Node"
+        },
+        {
+          "name": "two",
+          "type": "bytes32",
+          "indexed": true,
+          "internalType": "Tree.Node"
+        },
+        {
+          "name": "reason",
+          "type": "uint8",
+          "indexed": false,
+          "internalType": "enum ITournament.MatchDeletionReason"
+        },
+        {
+          "name": "winnerCommitment",
+          "type": "uint8",
+          "indexed": false,
+          "internalType": "enum ITournament.WinnerCommitment"
+        }
+      ],
+      "anonymous": false
+    },
+    {
+      "type": "event",
+      "name": "NewInnerTournament",
+      "inputs": [
+        {
+          "name": "matchIdHash",
+          "type": "bytes32",
+          "indexed": true,
+          "internalType": "Match.IdHash"
+        },
+        {
+          "name": "childTournament",
+          "type": "address",
+          "indexed": true,
+          "internalType": "contract ITournament"
+        },
+        {
+          "name": "one",
+          "type": "bytes32",
+          "indexed": false,
+          "internalType": "Tree.Node"
+        },
+        {
+          "name": "two",
+          "type": "bytes32",
+          "indexed": false,
+          "internalType": "Tree.Node"
+        },
+        {
+          "name": "contestedFinalStateOne",
+          "type": "bytes32",
+          "indexed": false,
+          "internalType": "Machine.Hash"
+        },
+        {
+          "name": "contestedFinalStateTwo",
+          "type": "bytes32",
+          "indexed": false,
+          "internalType": "Machine.Hash"
+        },
+        {
+          "name": "descriptor",
+          "type": "tuple",
+          "indexed": false,
+          "internalType": "struct ITournament.TournamentDescriptor",
+          "components": [
+            {
+              "name": "initialHash",
+              "type": "bytes32",
+              "internalType": "Machine.Hash"
+            },
+            {
+              "name": "baseCycle",
+              "type": "uint256",
+              "internalType": "uint256"
+            },
+            {
+              "name": "log2Stride",
+              "type": "uint64",
+              "internalType": "uint64"
+            },
+            {
+              "name": "height",
+              "type": "uint64",
+              "internalType": "uint64"
+            },
+            {
+              "name": "level",
+              "type": "uint64",
+              "internalType": "uint64"
+            },
+            {
+              "name": "kind",
+              "type": "uint8",
+              "internalType": "enum ITournament.TournamentKind"
+            },
+            {
+              "name": "startInstant",
+              "type": "uint64",
+              "internalType": "Time.Instant"
+            },
+            {
+              "name": "allowance",
+              "type": "uint64",
+              "internalType": "Time.Duration"
+            }
+          ]
+        },
+        {
+          "name": "bondValue",
+          "type": "uint256",
+          "indexed": false,
+          "internalType": "uint256"
+        }
+      ],
+      "anonymous": false
+    },
+    {
+      "type": "event",
+      "name": "PartialBondRefund",
+      "inputs": [
+        {
+          "name": "recipient",
+          "type": "address",
+          "indexed": true,
+          "internalType": "address"
+        },
+        {
+          "name": "value",
+          "type": "uint256",
+          "indexed": false,
+          "internalType": "uint256"
+        },
+        {
+          "name": "success",
+          "type": "bool",
+          "indexed": true,
+          "internalType": "bool"
+        }
+      ],
+      "anonymous": false
+    },
+    {
+      "type": "event",
+      "name": "StandingChanged",
+      "inputs": [
+        {
+          "name": "matchCount",
+          "type": "uint256",
+          "indexed": false,
+          "internalType": "uint256"
+        },
+        {
+          "name": "dangling",
+          "type": "bytes32",
+          "indexed": false,
+          "internalType": "Tree.Node"
+        },
+        {
+          "name": "parentCommitment",
+          "type": "bytes32",
+          "indexed": false,
+          "internalType": "Tree.Node"
+        },
+        {
+          "name": "resultAt",
+          "type": "uint64",
+          "indexed": false,
+          "internalType": "Time.Instant"
+        },
+        {
+          "name": "winnerExpiresAt",
+          "type": "uint64",
+          "indexed": false,
+          "internalType": "Time.Instant"
+        }
+      ],
+      "anonymous": false
+    },
+    {
+      "type": "error",
+      "name": "CannotAdvanceTimedOutClock",
+      "inputs": []
+    },
+    {
+      "type": "error",
+      "name": "ChildTournamentCannotBeEliminated",
+      "inputs": []
+    },
+    {
+      "type": "error",
+      "name": "ChildTournamentMustBeEliminated",
+      "inputs": []
+    },
+    {
+      "type": "error",
+      "name": "ChildTournamentNotFinished",
+      "inputs": []
+    },
+    {
+      "type": "error",
+      "name": "ClockAlreadyInitialized",
+      "inputs": []
+    },
+    {
+      "type": "error",
+      "name": "CommitmentProofWrongSize",
+      "inputs": [
+        {
+          "name": "treeHeight",
+          "type": "uint256",
+          "internalType": "uint256"
+        },
+        {
+          "name": "siblingsLength",
+          "type": "uint256",
+          "internalType": "uint256"
+        }
+      ]
+    },
+    {
+      "type": "error",
+      "name": "CommitmentStateMismatch",
+      "inputs": [
+        {
+          "name": "expected",
+          "type": "bytes32",
+          "internalType": "Tree.Node"
+        },
+        {
+          "name": "computed",
+          "type": "bytes32",
+          "internalType": "Tree.Node"
+        }
+      ]
+    },
+    {
+      "type": "error",
+      "name": "IncorrectAgreeState",
+      "inputs": [
+        {
+          "name": "initialState",
+          "type": "bytes32",
+          "internalType": "Machine.Hash"
+        },
+        {
+          "name": "agreeState",
+          "type": "bytes32",
+          "internalType": "Machine.Hash"
+        }
+      ]
+    },
+    {
+      "type": "error",
+      "name": "InsufficientBond",
+      "inputs": []
+    },
+    {
+      "type": "error",
+      "name": "InvalidChildrenNodes",
+      "inputs": [
+        {
+          "name": "expectedParent",
+          "type": "bytes32",
+          "internalType": "Tree.Node"
+        },
+        {
+          "name": "leftChild",
+          "type": "bytes32",
+          "internalType": "Tree.Node"
+        },
+        {
+          "name": "rightChild",
+          "type": "bytes32",
+          "internalType": "Tree.Node"
+        }
+      ]
+    },
+    {
+      "type": "error",
+      "name": "InvalidContestedFinalState",
+      "inputs": [
+        {
+          "name": "contestedFinalStateOne",
+          "type": "bytes32",
+          "internalType": "Machine.Hash"
+        },
+        {
+          "name": "contestedFinalStateTwo",
+          "type": "bytes32",
+          "internalType": "Machine.Hash"
+        },
+        {
+          "name": "finalState",
+          "type": "bytes32",
+          "internalType": "Machine.Hash"
+        }
+      ]
+    },
+    {
+      "type": "error",
+      "name": "MatchCannotBeAdvanced",
+      "inputs": []
+    },
+    {
+      "type": "error",
+      "name": "MatchCannotBeEliminatedByTimeout",
+      "inputs": []
+    },
+    {
+      "type": "error",
+      "name": "MatchCannotBeSealed",
+      "inputs": []
+    },
+    {
+      "type": "error",
+      "name": "MatchCannotBeWonByTimeout",
+      "inputs": []
+    },
+    {
+      "type": "error",
+      "name": "MatchDoesNotExist",
+      "inputs": []
+    },
+    {
+      "type": "error",
+      "name": "MatchIsNotSealed",
+      "inputs": []
+    },
+    {
+      "type": "error",
+      "name": "NoWinner",
+      "inputs": []
+    },
+    {
+      "type": "error",
+      "name": "ReentrancyDetected",
+      "inputs": []
+    },
+    {
+      "type": "error",
+      "name": "RequireLeafTournament",
+      "inputs": []
+    },
+    {
+      "type": "error",
+      "name": "RequireNonLeafTournament",
+      "inputs": []
+    },
+    {
+      "type": "error",
+      "name": "RequireNonRootTournament",
+      "inputs": []
+    },
+    {
+      "type": "error",
+      "name": "TournamentFailedNoWinner",
+      "inputs": []
+    },
+    {
+      "type": "error",
+      "name": "TournamentIsClosed",
+      "inputs": []
+    },
+    {
+      "type": "error",
+      "name": "TournamentIsFinished",
+      "inputs": []
+    },
+    {
+      "type": "error",
+      "name": "TournamentNotFinished",
+      "inputs": []
+    },
+    {
+      "type": "error",
+      "name": "WrongChildren",
+      "inputs": [
+        {
+          "name": "whichCommitment",
+          "type": "uint256",
+          "internalType": "uint256"
+        },
+        {
+          "name": "commitmentRoot",
+          "type": "bytes32",
+          "internalType": "Tree.Node"
+        },
+        {
+          "name": "left",
+          "type": "bytes32",
+          "internalType": "Tree.Node"
+        },
+        {
+          "name": "right",
+          "type": "bytes32",
+          "internalType": "Tree.Node"
+        }
+      ]
+    },
+    {
+      "type": "error",
+      "name": "WrongFinalState",
+      "inputs": [
+        {
+          "name": "whichCommitment",
+          "type": "uint256",
+          "internalType": "uint256"
+        },
+        {
+          "name": "computedPostState",
+          "type": "bytes32",
+          "internalType": "Machine.Hash"
+        },
+        {
+          "name": "committedPostState",
+          "type": "bytes32",
+          "internalType": "Machine.Hash"
+        }
+      ]
+    },
+    {
+      "type": "error",
+      "name": "WrongNodesForStep",
+      "inputs": []
+    },
+    {
+      "type": "error",
+      "name": "WrongTournamentWinner",
+      "inputs": [
+        {
+          "name": "commitmentRoot",
+          "type": "bytes32",
+          "internalType": "Tree.Node"
+        },
+        {
+          "name": "winner",
+          "type": "bytes32",
+          "internalType": "Tree.Node"
+        }
+      ]
+    }
+  ]
+}

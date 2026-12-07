@@ -1,0 +1,344 @@
+{
+  "abi": [
+    {
+      "type": "constructor",
+      "inputs": [
+        {
+          "name": "_impl",
+          "type": "address",
+          "internalType": "contract Tournament"
+        },
+        {
+          "name": "_tournamentParametersProvider",
+          "type": "address",
+          "internalType": "contract ITournamentParametersProvider"
+        },
+        {
+          "name": "_stateTransition",
+          "type": "address",
+          "internalType": "contract IStateTransition"
+        }
+      ],
+      "stateMutability": "nonpayable"
+    },
+    {
+      "type": "function",
+      "name": "instantiate",
+      "inputs": [
+        {
+          "name": "_initialHash",
+          "type": "bytes32",
+          "internalType": "Machine.Hash"
+        },
+        {
+          "name": "_provider",
+          "type": "address",
+          "internalType": "contract IDataProvider"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "",
+          "type": "address",
+          "internalType": "contract ITournament"
+        }
+      ],
+      "stateMutability": "nonpayable"
+    },
+    {
+      "type": "function",
+      "name": "instantiateInner",
+      "inputs": [
+        {
+          "name": "_initialHash",
+          "type": "bytes32",
+          "internalType": "Machine.Hash"
+        },
+        {
+          "name": "_contestedCommitmentOne",
+          "type": "bytes32",
+          "internalType": "Tree.Node"
+        },
+        {
+          "name": "_contestedFinalStateOne",
+          "type": "bytes32",
+          "internalType": "Machine.Hash"
+        },
+        {
+          "name": "_contestedCommitmentTwo",
+          "type": "bytes32",
+          "internalType": "Tree.Node"
+        },
+        {
+          "name": "_contestedFinalStateTwo",
+          "type": "bytes32",
+          "internalType": "Machine.Hash"
+        },
+        {
+          "name": "_allowance",
+          "type": "uint64",
+          "internalType": "Time.Duration"
+        },
+        {
+          "name": "_startCycle",
+          "type": "uint256",
+          "internalType": "uint256"
+        },
+        {
+          "name": "_level",
+          "type": "uint64",
+          "internalType": "uint64"
+        },
+        {
+          "name": "_provider",
+          "type": "address",
+          "internalType": "contract IDataProvider"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "",
+          "type": "address",
+          "internalType": "contract ITournament"
+        },
+        {
+          "name": "",
+          "type": "tuple",
+          "internalType": "struct ITournament.TournamentDescriptor",
+          "components": [
+            {
+              "name": "initialHash",
+              "type": "bytes32",
+              "internalType": "Machine.Hash"
+            },
+            {
+              "name": "baseCycle",
+              "type": "uint256",
+              "internalType": "uint256"
+            },
+            {
+              "name": "log2Stride",
+              "type": "uint64",
+              "internalType": "uint64"
+            },
+            {
+              "name": "height",
+              "type": "uint64",
+              "internalType": "uint64"
+            },
+            {
+              "name": "level",
+              "type": "uint64",
+              "internalType": "uint64"
+            },
+            {
+              "name": "kind",
+              "type": "uint8",
+              "internalType": "enum ITournament.TournamentKind"
+            },
+            {
+              "name": "startInstant",
+              "type": "uint64",
+              "internalType": "Time.Instant"
+            },
+            {
+              "name": "allowance",
+              "type": "uint64",
+              "internalType": "Time.Duration"
+            }
+          ]
+        }
+      ],
+      "stateMutability": "nonpayable"
+    },
+    {
+      "type": "function",
+      "name": "stateTransition",
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "",
+          "type": "address",
+          "internalType": "contract IStateTransition"
+        }
+      ],
+      "stateMutability": "view"
+    },
+    {
+      "type": "function",
+      "name": "supportsInterface",
+      "inputs": [
+        {
+          "name": "interfaceId",
+          "type": "bytes4",
+          "internalType": "bytes4"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "",
+          "type": "bool",
+          "internalType": "bool"
+        }
+      ],
+      "stateMutability": "view"
+    },
+    {
+      "type": "function",
+      "name": "tournamentLevelCount",
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "",
+          "type": "uint64",
+          "internalType": "uint64"
+        }
+      ],
+      "stateMutability": "view"
+    },
+    {
+      "type": "function",
+      "name": "tournamentParameters",
+      "inputs": [
+        {
+          "name": "_level",
+          "type": "uint64",
+          "internalType": "uint64"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "",
+          "type": "tuple",
+          "internalType": "struct TournamentParameters",
+          "components": [
+            {
+              "name": "levels",
+              "type": "uint64",
+              "internalType": "uint64"
+            },
+            {
+              "name": "log2step",
+              "type": "uint64",
+              "internalType": "uint64"
+            },
+            {
+              "name": "height",
+              "type": "uint64",
+              "internalType": "uint64"
+            },
+            {
+              "name": "responseBudget",
+              "type": "uint64",
+              "internalType": "Time.Duration"
+            },
+            {
+              "name": "commitmentBudget",
+              "type": "uint64",
+              "internalType": "Time.Duration"
+            },
+            {
+              "name": "maxAllowance",
+              "type": "uint64",
+              "internalType": "Time.Duration"
+            }
+          ]
+        }
+      ],
+      "stateMutability": "view"
+    },
+    {
+      "type": "event",
+      "name": "TournamentCreated",
+      "inputs": [
+        {
+          "name": "tournament",
+          "type": "address",
+          "indexed": false,
+          "internalType": "contract ITournament"
+        },
+        {
+          "name": "descriptor",
+          "type": "tuple",
+          "indexed": false,
+          "internalType": "struct ITournament.TournamentDescriptor",
+          "components": [
+            {
+              "name": "initialHash",
+              "type": "bytes32",
+              "internalType": "Machine.Hash"
+            },
+            {
+              "name": "baseCycle",
+              "type": "uint256",
+              "internalType": "uint256"
+            },
+            {
+              "name": "log2Stride",
+              "type": "uint64",
+              "internalType": "uint64"
+            },
+            {
+              "name": "height",
+              "type": "uint64",
+              "internalType": "uint64"
+            },
+            {
+              "name": "level",
+              "type": "uint64",
+              "internalType": "uint64"
+            },
+            {
+              "name": "kind",
+              "type": "uint8",
+              "internalType": "enum ITournament.TournamentKind"
+            },
+            {
+              "name": "startInstant",
+              "type": "uint64",
+              "internalType": "Time.Instant"
+            },
+            {
+              "name": "allowance",
+              "type": "uint64",
+              "internalType": "Time.Duration"
+            }
+          ]
+        },
+        {
+          "name": "bondValue",
+          "type": "uint256",
+          "indexed": false,
+          "internalType": "uint256"
+        }
+      ],
+      "anonymous": false
+    },
+    {
+      "type": "error",
+      "name": "CloneArgumentsTooLong",
+      "inputs": []
+    },
+    {
+      "type": "error",
+      "name": "FailedDeployment",
+      "inputs": []
+    },
+    {
+      "type": "error",
+      "name": "InsufficientBalance",
+      "inputs": [
+        {
+          "name": "balance",
+          "type": "uint256",
+          "internalType": "uint256"
+        },
+        {
+          "name": "needed",
+          "type": "uint256",
+          "internalType": "uint256"
+        }
+      ]
+    }
+  ]
+}

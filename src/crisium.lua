@@ -20,8 +20,10 @@
 -- not submitted a claim. A validator plays the dispute.
 --
 -- Usage: lua5.4 crisium.lua --rpc=URL --application=ADDRESS --state=DIRECTORY --checkpoints=DIRECTORY
---     --dave=DIRECTORY [OPTION...]
+--     [--dave=DIRECTORY] [OPTION...]
 -- A validator also takes --mode=validator --keystore=FILE --password-file=FILE.
+-- crisium reads the ABIs of Dave's contracts from --dave, or without it from CRISIUM_DAVE_PATH, which the
+-- crisium command sets to the installed ABIs.
 --
 -- Tests replace a validator's honest player with --player=MODULE[:ARGUMENT...]. MODULE is a Lua module,
 -- found through LUA_PATH, that returns a constructor. crisium calls it in place of the honest player's,
@@ -61,6 +63,7 @@ local cmdline = {
     bump_blocks = 3,
     bump_percent = 15,
     poll_interval = 1,
+    dave = os.getenv("CRISIUM_DAVE_PATH"),
 }
 
 -- As in cartesi-machine.lua, each entry declares a name, its handler, and an optional

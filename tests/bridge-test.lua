@@ -312,8 +312,18 @@ assert(not pcall(command.run, { "sh", "-c", "exit 23" }))
 -- initialization, so these checks need neither a running chain nor player files.
 do
     local path = assert(package.searchpath("crisium", package.path))
-    local function fails(arguments, message)
+    local function fails(arguments, message, dave_path)
         local environment = setmetatable({ arg = arguments }, { __index = _G })
+        if dave_path then
+            environment.os = setmetatable({
+                getenv = function(name)
+                    if name == "CRISIUM_DAVE_PATH" then
+                        return dave_path
+                    end
+                    return os.getenv(name)
+                end,
+            }, { __index = os })
+        end
         local ok, err = pcall(assert(loadfile(path, "t", environment)))
         assert(not ok and tostring(err):find(message, 1, true), tostring(err))
     end
@@ -366,6 +376,14 @@ do
     }, "missing --rpc")
     fails({ "--rpc=http://localhost?key=value", "--mode=validator" }, "missing --application")
     fails({ "--rpc=rpc", "--application=app", "--state=state", "--checkpoints=checkpoints" }, "missing --dave")
+    -- Without --dave, crisium reads the ABIs from CRISIUM_DAVE_PATH, and --dave overrides it.
+    local sentinel = { "--rpc=http://localhost", "--application=app", "--state=state", "--checkpoints=checkpoints" }
+    fails(sentinel, "installed/cartesi-rollups/contracts/out/Application.sol/Application.json", "installed")
+    fails(
+        { "--dave=given", table.unpack(sentinel) },
+        "given/cartesi-rollups/contracts/out/Application.sol/Application.json",
+        "installed"
+    )
     -- A validator loads its player module once the required options are present, before it initializes.
     local function validator_with(player)
         return {

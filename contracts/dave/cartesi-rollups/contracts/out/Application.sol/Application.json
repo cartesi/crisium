@@ -1,0 +1,1348 @@
+{
+  "abi": [
+    {
+      "type": "constructor",
+      "inputs": [
+        {
+          "name": "outputsMerkleRootValidator",
+          "type": "address",
+          "internalType": "contract IOutputsMerkleRootValidator"
+        },
+        {
+          "name": "initialOwner",
+          "type": "address",
+          "internalType": "address"
+        },
+        {
+          "name": "templateHash",
+          "type": "bytes32",
+          "internalType": "bytes32"
+        },
+        {
+          "name": "inputBox",
+          "type": "address",
+          "internalType": "contract IInputBox"
+        },
+        {
+          "name": "refundOutputBuilder",
+          "type": "address",
+          "internalType": "contract IRefundOutputBuilder"
+        },
+        {
+          "name": "withdrawalConfig",
+          "type": "tuple",
+          "internalType": "struct WithdrawalConfig",
+          "components": [
+            {
+              "name": "guardian",
+              "type": "address",
+              "internalType": "address"
+            },
+            {
+              "name": "log2LeavesPerAccount",
+              "type": "uint8",
+              "internalType": "uint8"
+            },
+            {
+              "name": "log2MaxNumOfAccounts",
+              "type": "uint8",
+              "internalType": "uint8"
+            },
+            {
+              "name": "accountsDriveStartIndex",
+              "type": "uint64",
+              "internalType": "uint64"
+            },
+            {
+              "name": "withdrawalOutputBuilder",
+              "type": "address",
+              "internalType": "contract IWithdrawalOutputBuilder"
+            }
+          ]
+        }
+      ],
+      "stateMutability": "nonpayable"
+    },
+    {
+      "type": "receive",
+      "stateMutability": "payable"
+    },
+    {
+      "type": "function",
+      "name": "executeOutput",
+      "inputs": [
+        {
+          "name": "output",
+          "type": "bytes",
+          "internalType": "bytes"
+        },
+        {
+          "name": "proof",
+          "type": "tuple",
+          "internalType": "struct OutputValidityProof",
+          "components": [
+            {
+              "name": "outputIndex",
+              "type": "uint64",
+              "internalType": "uint64"
+            },
+            {
+              "name": "outputHashesSiblings",
+              "type": "bytes32[]",
+              "internalType": "bytes32[]"
+            }
+          ]
+        }
+      ],
+      "outputs": [],
+      "stateMutability": "nonpayable"
+    },
+    {
+      "type": "function",
+      "name": "foreclose",
+      "inputs": [],
+      "outputs": [],
+      "stateMutability": "nonpayable"
+    },
+    {
+      "type": "function",
+      "name": "getAccountsDriveMerkleRoot",
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "wasAccountsDriveMerkleRootProved",
+          "type": "bool",
+          "internalType": "bool"
+        },
+        {
+          "name": "accountsDriveMerkleRoot",
+          "type": "bytes32",
+          "internalType": "bytes32"
+        }
+      ],
+      "stateMutability": "view"
+    },
+    {
+      "type": "function",
+      "name": "getAccountsDriveStartIndex",
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "",
+          "type": "uint64",
+          "internalType": "uint64"
+        }
+      ],
+      "stateMutability": "view"
+    },
+    {
+      "type": "function",
+      "name": "getDeploymentBlockNumber",
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "",
+          "type": "uint256",
+          "internalType": "uint256"
+        }
+      ],
+      "stateMutability": "view"
+    },
+    {
+      "type": "function",
+      "name": "getGuardian",
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "",
+          "type": "address",
+          "internalType": "address"
+        }
+      ],
+      "stateMutability": "view"
+    },
+    {
+      "type": "function",
+      "name": "getInputBox",
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "",
+          "type": "address",
+          "internalType": "contract IInputBox"
+        }
+      ],
+      "stateMutability": "view"
+    },
+    {
+      "type": "function",
+      "name": "getLog2LeavesPerAccount",
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "",
+          "type": "uint8",
+          "internalType": "uint8"
+        }
+      ],
+      "stateMutability": "view"
+    },
+    {
+      "type": "function",
+      "name": "getLog2MaxNumOfAccounts",
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "",
+          "type": "uint8",
+          "internalType": "uint8"
+        }
+      ],
+      "stateMutability": "view"
+    },
+    {
+      "type": "function",
+      "name": "getNumberOfExecutedOutputs",
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "",
+          "type": "uint256",
+          "internalType": "uint256"
+        }
+      ],
+      "stateMutability": "view"
+    },
+    {
+      "type": "function",
+      "name": "getNumberOfIssuedRefunds",
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "",
+          "type": "uint256",
+          "internalType": "uint256"
+        }
+      ],
+      "stateMutability": "view"
+    },
+    {
+      "type": "function",
+      "name": "getNumberOfWithdrawals",
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "",
+          "type": "uint256",
+          "internalType": "uint256"
+        }
+      ],
+      "stateMutability": "view"
+    },
+    {
+      "type": "function",
+      "name": "getOutputsMerkleRootValidator",
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "",
+          "type": "address",
+          "internalType": "contract IOutputsMerkleRootValidator"
+        }
+      ],
+      "stateMutability": "view"
+    },
+    {
+      "type": "function",
+      "name": "getRefundOutputBuilder",
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "",
+          "type": "address",
+          "internalType": "contract IRefundOutputBuilder"
+        }
+      ],
+      "stateMutability": "view"
+    },
+    {
+      "type": "function",
+      "name": "getTemplateHash",
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "",
+          "type": "bytes32",
+          "internalType": "bytes32"
+        }
+      ],
+      "stateMutability": "view"
+    },
+    {
+      "type": "function",
+      "name": "getWithdrawalConfig",
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "withdrawalConfig",
+          "type": "tuple",
+          "internalType": "struct WithdrawalConfig",
+          "components": [
+            {
+              "name": "guardian",
+              "type": "address",
+              "internalType": "address"
+            },
+            {
+              "name": "log2LeavesPerAccount",
+              "type": "uint8",
+              "internalType": "uint8"
+            },
+            {
+              "name": "log2MaxNumOfAccounts",
+              "type": "uint8",
+              "internalType": "uint8"
+            },
+            {
+              "name": "accountsDriveStartIndex",
+              "type": "uint64",
+              "internalType": "uint64"
+            },
+            {
+              "name": "withdrawalOutputBuilder",
+              "type": "address",
+              "internalType": "contract IWithdrawalOutputBuilder"
+            }
+          ]
+        }
+      ],
+      "stateMutability": "view"
+    },
+    {
+      "type": "function",
+      "name": "getWithdrawalOutputBuilder",
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "",
+          "type": "address",
+          "internalType": "contract IWithdrawalOutputBuilder"
+        }
+      ],
+      "stateMutability": "view"
+    },
+    {
+      "type": "function",
+      "name": "isForeclosed",
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "",
+          "type": "bool",
+          "internalType": "bool"
+        }
+      ],
+      "stateMutability": "view"
+    },
+    {
+      "type": "function",
+      "name": "issueRefund",
+      "inputs": [
+        {
+          "name": "inputIndex",
+          "type": "uint256",
+          "internalType": "uint256"
+        },
+        {
+          "name": "input",
+          "type": "bytes",
+          "internalType": "bytes"
+        }
+      ],
+      "outputs": [],
+      "stateMutability": "nonpayable"
+    },
+    {
+      "type": "function",
+      "name": "migrateToOutputsMerkleRootValidator",
+      "inputs": [
+        {
+          "name": "newOutputsMerkleRootValidator",
+          "type": "address",
+          "internalType": "contract IOutputsMerkleRootValidator"
+        }
+      ],
+      "outputs": [],
+      "stateMutability": "nonpayable"
+    },
+    {
+      "type": "function",
+      "name": "onERC1155BatchReceived",
+      "inputs": [
+        {
+          "name": "",
+          "type": "address",
+          "internalType": "address"
+        },
+        {
+          "name": "",
+          "type": "address",
+          "internalType": "address"
+        },
+        {
+          "name": "",
+          "type": "uint256[]",
+          "internalType": "uint256[]"
+        },
+        {
+          "name": "",
+          "type": "uint256[]",
+          "internalType": "uint256[]"
+        },
+        {
+          "name": "",
+          "type": "bytes",
+          "internalType": "bytes"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "",
+          "type": "bytes4",
+          "internalType": "bytes4"
+        }
+      ],
+      "stateMutability": "nonpayable"
+    },
+    {
+      "type": "function",
+      "name": "onERC1155Received",
+      "inputs": [
+        {
+          "name": "",
+          "type": "address",
+          "internalType": "address"
+        },
+        {
+          "name": "",
+          "type": "address",
+          "internalType": "address"
+        },
+        {
+          "name": "",
+          "type": "uint256",
+          "internalType": "uint256"
+        },
+        {
+          "name": "",
+          "type": "uint256",
+          "internalType": "uint256"
+        },
+        {
+          "name": "",
+          "type": "bytes",
+          "internalType": "bytes"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "",
+          "type": "bytes4",
+          "internalType": "bytes4"
+        }
+      ],
+      "stateMutability": "nonpayable"
+    },
+    {
+      "type": "function",
+      "name": "onERC721Received",
+      "inputs": [
+        {
+          "name": "",
+          "type": "address",
+          "internalType": "address"
+        },
+        {
+          "name": "",
+          "type": "address",
+          "internalType": "address"
+        },
+        {
+          "name": "",
+          "type": "uint256",
+          "internalType": "uint256"
+        },
+        {
+          "name": "",
+          "type": "bytes",
+          "internalType": "bytes"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "",
+          "type": "bytes4",
+          "internalType": "bytes4"
+        }
+      ],
+      "stateMutability": "nonpayable"
+    },
+    {
+      "type": "function",
+      "name": "owner",
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "",
+          "type": "address",
+          "internalType": "address"
+        }
+      ],
+      "stateMutability": "view"
+    },
+    {
+      "type": "function",
+      "name": "proveAccountsDriveMerkleRoot",
+      "inputs": [
+        {
+          "name": "accountsDriveMerkleRoot",
+          "type": "bytes32",
+          "internalType": "bytes32"
+        },
+        {
+          "name": "proof",
+          "type": "bytes32[]",
+          "internalType": "bytes32[]"
+        }
+      ],
+      "outputs": [],
+      "stateMutability": "nonpayable"
+    },
+    {
+      "type": "function",
+      "name": "renounceOwnership",
+      "inputs": [],
+      "outputs": [],
+      "stateMutability": "nonpayable"
+    },
+    {
+      "type": "function",
+      "name": "supportsInterface",
+      "inputs": [
+        {
+          "name": "interfaceId",
+          "type": "bytes4",
+          "internalType": "bytes4"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "",
+          "type": "bool",
+          "internalType": "bool"
+        }
+      ],
+      "stateMutability": "view"
+    },
+    {
+      "type": "function",
+      "name": "transferOwnership",
+      "inputs": [
+        {
+          "name": "newOwner",
+          "type": "address",
+          "internalType": "address"
+        }
+      ],
+      "outputs": [],
+      "stateMutability": "nonpayable"
+    },
+    {
+      "type": "function",
+      "name": "validateAccount",
+      "inputs": [
+        {
+          "name": "account",
+          "type": "bytes",
+          "internalType": "bytes"
+        },
+        {
+          "name": "proof",
+          "type": "tuple",
+          "internalType": "struct AccountValidityProof",
+          "components": [
+            {
+              "name": "accountIndex",
+              "type": "uint64",
+              "internalType": "uint64"
+            },
+            {
+              "name": "accountRootSiblings",
+              "type": "bytes32[]",
+              "internalType": "bytes32[]"
+            }
+          ]
+        }
+      ],
+      "outputs": [],
+      "stateMutability": "view"
+    },
+    {
+      "type": "function",
+      "name": "validateAccountMerkleRoot",
+      "inputs": [
+        {
+          "name": "accountMerkleRoot",
+          "type": "bytes32",
+          "internalType": "bytes32"
+        },
+        {
+          "name": "proof",
+          "type": "tuple",
+          "internalType": "struct AccountValidityProof",
+          "components": [
+            {
+              "name": "accountIndex",
+              "type": "uint64",
+              "internalType": "uint64"
+            },
+            {
+              "name": "accountRootSiblings",
+              "type": "bytes32[]",
+              "internalType": "bytes32[]"
+            }
+          ]
+        }
+      ],
+      "outputs": [],
+      "stateMutability": "view"
+    },
+    {
+      "type": "function",
+      "name": "validateInput",
+      "inputs": [
+        {
+          "name": "inputIndex",
+          "type": "uint256",
+          "internalType": "uint256"
+        },
+        {
+          "name": "input",
+          "type": "bytes",
+          "internalType": "bytes"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "blockNumber",
+          "type": "uint256",
+          "internalType": "uint256"
+        },
+        {
+          "name": "inputSender",
+          "type": "address",
+          "internalType": "address"
+        },
+        {
+          "name": "inputPayload",
+          "type": "bytes",
+          "internalType": "bytes"
+        }
+      ],
+      "stateMutability": "view"
+    },
+    {
+      "type": "function",
+      "name": "validateInputHash",
+      "inputs": [
+        {
+          "name": "inputIndex",
+          "type": "uint256",
+          "internalType": "uint256"
+        },
+        {
+          "name": "inputHash",
+          "type": "bytes32",
+          "internalType": "bytes32"
+        }
+      ],
+      "outputs": [],
+      "stateMutability": "view"
+    },
+    {
+      "type": "function",
+      "name": "validateOutput",
+      "inputs": [
+        {
+          "name": "output",
+          "type": "bytes",
+          "internalType": "bytes"
+        },
+        {
+          "name": "proof",
+          "type": "tuple",
+          "internalType": "struct OutputValidityProof",
+          "components": [
+            {
+              "name": "outputIndex",
+              "type": "uint64",
+              "internalType": "uint64"
+            },
+            {
+              "name": "outputHashesSiblings",
+              "type": "bytes32[]",
+              "internalType": "bytes32[]"
+            }
+          ]
+        }
+      ],
+      "outputs": [],
+      "stateMutability": "view"
+    },
+    {
+      "type": "function",
+      "name": "validateOutputHash",
+      "inputs": [
+        {
+          "name": "outputHash",
+          "type": "bytes32",
+          "internalType": "bytes32"
+        },
+        {
+          "name": "proof",
+          "type": "tuple",
+          "internalType": "struct OutputValidityProof",
+          "components": [
+            {
+              "name": "outputIndex",
+              "type": "uint64",
+              "internalType": "uint64"
+            },
+            {
+              "name": "outputHashesSiblings",
+              "type": "bytes32[]",
+              "internalType": "bytes32[]"
+            }
+          ]
+        }
+      ],
+      "outputs": [],
+      "stateMutability": "view"
+    },
+    {
+      "type": "function",
+      "name": "version",
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "major",
+          "type": "uint64",
+          "internalType": "uint64"
+        },
+        {
+          "name": "minor",
+          "type": "uint64",
+          "internalType": "uint64"
+        },
+        {
+          "name": "patch",
+          "type": "uint64",
+          "internalType": "uint64"
+        },
+        {
+          "name": "preRelease",
+          "type": "string",
+          "internalType": "string"
+        },
+        {
+          "name": "buildMetadata",
+          "type": "string",
+          "internalType": "string"
+        }
+      ],
+      "stateMutability": "pure"
+    },
+    {
+      "type": "function",
+      "name": "wasOutputExecuted",
+      "inputs": [
+        {
+          "name": "outputIndex",
+          "type": "uint256",
+          "internalType": "uint256"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "",
+          "type": "bool",
+          "internalType": "bool"
+        }
+      ],
+      "stateMutability": "view"
+    },
+    {
+      "type": "function",
+      "name": "wasRefundForInputIssued",
+      "inputs": [
+        {
+          "name": "inputIndex",
+          "type": "uint256",
+          "internalType": "uint256"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "",
+          "type": "bool",
+          "internalType": "bool"
+        }
+      ],
+      "stateMutability": "view"
+    },
+    {
+      "type": "function",
+      "name": "wereAccountFundsWithdrawn",
+      "inputs": [
+        {
+          "name": "accountIndex",
+          "type": "uint256",
+          "internalType": "uint256"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "",
+          "type": "bool",
+          "internalType": "bool"
+        }
+      ],
+      "stateMutability": "view"
+    },
+    {
+      "type": "function",
+      "name": "withdraw",
+      "inputs": [
+        {
+          "name": "account",
+          "type": "bytes",
+          "internalType": "bytes"
+        },
+        {
+          "name": "proof",
+          "type": "tuple",
+          "internalType": "struct AccountValidityProof",
+          "components": [
+            {
+              "name": "accountIndex",
+              "type": "uint64",
+              "internalType": "uint64"
+            },
+            {
+              "name": "accountRootSiblings",
+              "type": "bytes32[]",
+              "internalType": "bytes32[]"
+            }
+          ]
+        }
+      ],
+      "outputs": [],
+      "stateMutability": "nonpayable"
+    },
+    {
+      "type": "event",
+      "name": "AccountsDriveMerkleRootProved",
+      "inputs": [
+        {
+          "name": "accountsDriveMerkleRoot",
+          "type": "bytes32",
+          "indexed": false,
+          "internalType": "bytes32"
+        }
+      ],
+      "anonymous": false
+    },
+    {
+      "type": "event",
+      "name": "Foreclosure",
+      "inputs": [],
+      "anonymous": false
+    },
+    {
+      "type": "event",
+      "name": "OutputExecuted",
+      "inputs": [
+        {
+          "name": "outputIndex",
+          "type": "uint64",
+          "indexed": true,
+          "internalType": "uint64"
+        },
+        {
+          "name": "output",
+          "type": "bytes",
+          "indexed": false,
+          "internalType": "bytes"
+        }
+      ],
+      "anonymous": false
+    },
+    {
+      "type": "event",
+      "name": "OutputsMerkleRootValidatorChanged",
+      "inputs": [
+        {
+          "name": "newOutputsMerkleRootValidator",
+          "type": "address",
+          "indexed": false,
+          "internalType": "contract IOutputsMerkleRootValidator"
+        }
+      ],
+      "anonymous": false
+    },
+    {
+      "type": "event",
+      "name": "OwnershipTransferred",
+      "inputs": [
+        {
+          "name": "previousOwner",
+          "type": "address",
+          "indexed": true,
+          "internalType": "address"
+        },
+        {
+          "name": "newOwner",
+          "type": "address",
+          "indexed": true,
+          "internalType": "address"
+        }
+      ],
+      "anonymous": false
+    },
+    {
+      "type": "event",
+      "name": "RefundIssued",
+      "inputs": [
+        {
+          "name": "inputIndex",
+          "type": "uint256",
+          "indexed": true,
+          "internalType": "uint256"
+        },
+        {
+          "name": "input",
+          "type": "bytes",
+          "indexed": false,
+          "internalType": "bytes"
+        },
+        {
+          "name": "output",
+          "type": "bytes",
+          "indexed": false,
+          "internalType": "bytes"
+        }
+      ],
+      "anonymous": false
+    },
+    {
+      "type": "event",
+      "name": "Withdrawal",
+      "inputs": [
+        {
+          "name": "accountIndex",
+          "type": "uint64",
+          "indexed": true,
+          "internalType": "uint64"
+        },
+        {
+          "name": "account",
+          "type": "bytes",
+          "indexed": false,
+          "internalType": "bytes"
+        },
+        {
+          "name": "output",
+          "type": "bytes",
+          "indexed": false,
+          "internalType": "bytes"
+        }
+      ],
+      "anonymous": false
+    },
+    {
+      "type": "error",
+      "name": "AccountFundsAlreadyWithdrawn",
+      "inputs": [
+        {
+          "name": "accountIndex",
+          "type": "uint64",
+          "internalType": "uint64"
+        }
+      ]
+    },
+    {
+      "type": "error",
+      "name": "AccountsDriveMerkleRootAlreadyProved",
+      "inputs": []
+    },
+    {
+      "type": "error",
+      "name": "AccountsDriveMerkleRootNotProved",
+      "inputs": []
+    },
+    {
+      "type": "error",
+      "name": "CannotRefundFinalizedInput",
+      "inputs": [
+        {
+          "name": "inputIndex",
+          "type": "uint256",
+          "internalType": "uint256"
+        }
+      ]
+    },
+    {
+      "type": "error",
+      "name": "DataBlockTooLarge",
+      "inputs": [
+        {
+          "name": "log2DataBlockSize",
+          "type": "uint256",
+          "internalType": "uint256"
+        },
+        {
+          "name": "maxLog2DataBlockSize",
+          "type": "uint256",
+          "internalType": "uint256"
+        }
+      ]
+    },
+    {
+      "type": "error",
+      "name": "DriveSmallerThanData",
+      "inputs": [
+        {
+          "name": "driveSize",
+          "type": "uint256",
+          "internalType": "uint256"
+        },
+        {
+          "name": "dataSize",
+          "type": "uint256",
+          "internalType": "uint256"
+        }
+      ]
+    },
+    {
+      "type": "error",
+      "name": "DriveSmallerThanDataBlock",
+      "inputs": [
+        {
+          "name": "log2DriveSize",
+          "type": "uint256",
+          "internalType": "uint256"
+        },
+        {
+          "name": "log2DataBlockSize",
+          "type": "uint256",
+          "internalType": "uint256"
+        }
+      ]
+    },
+    {
+      "type": "error",
+      "name": "DriveTooLarge",
+      "inputs": [
+        {
+          "name": "log2DriveSize",
+          "type": "uint256",
+          "internalType": "uint256"
+        },
+        {
+          "name": "maxLog2DriveSize",
+          "type": "uint256",
+          "internalType": "uint256"
+        }
+      ]
+    },
+    {
+      "type": "error",
+      "name": "Foreclosed",
+      "inputs": []
+    },
+    {
+      "type": "error",
+      "name": "IllFormedInput",
+      "inputs": []
+    },
+    {
+      "type": "error",
+      "name": "InsufficientFunds",
+      "inputs": [
+        {
+          "name": "value",
+          "type": "uint256",
+          "internalType": "uint256"
+        },
+        {
+          "name": "balance",
+          "type": "uint256",
+          "internalType": "uint256"
+        }
+      ]
+    },
+    {
+      "type": "error",
+      "name": "InvalidAccountRootSiblingsArrayLength",
+      "inputs": []
+    },
+    {
+      "type": "error",
+      "name": "InvalidAccountSize",
+      "inputs": [
+        {
+          "name": "attemptedAccountSize",
+          "type": "uint256",
+          "internalType": "uint256"
+        },
+        {
+          "name": "accountSize",
+          "type": "uint64",
+          "internalType": "uint64"
+        }
+      ]
+    },
+    {
+      "type": "error",
+      "name": "InvalidAccountsDriveMerkleRoot",
+      "inputs": [
+        {
+          "name": "accountsDriveMerkleRoot",
+          "type": "bytes32",
+          "internalType": "bytes32"
+        }
+      ]
+    },
+    {
+      "type": "error",
+      "name": "InvalidAccountsDriveMerkleRootProofSize",
+      "inputs": []
+    },
+    {
+      "type": "error",
+      "name": "InvalidInputHash",
+      "inputs": [
+        {
+          "name": "storedInputHash",
+          "type": "bytes32",
+          "internalType": "bytes32"
+        },
+        {
+          "name": "invalidInputHash",
+          "type": "bytes32",
+          "internalType": "bytes32"
+        }
+      ]
+    },
+    {
+      "type": "error",
+      "name": "InvalidInputIndex",
+      "inputs": [
+        {
+          "name": "invalidInputIndex",
+          "type": "uint256",
+          "internalType": "uint256"
+        },
+        {
+          "name": "numOfInputs",
+          "type": "uint256",
+          "internalType": "uint256"
+        }
+      ]
+    },
+    {
+      "type": "error",
+      "name": "InvalidMachineMerkleRoot",
+      "inputs": [
+        {
+          "name": "machineMerkleRoot",
+          "type": "bytes32",
+          "internalType": "bytes32"
+        }
+      ]
+    },
+    {
+      "type": "error",
+      "name": "InvalidNodeIndex",
+      "inputs": [
+        {
+          "name": "nodeIndex",
+          "type": "uint256",
+          "internalType": "uint256"
+        },
+        {
+          "name": "height",
+          "type": "uint256",
+          "internalType": "uint256"
+        }
+      ]
+    },
+    {
+      "type": "error",
+      "name": "InvalidOutputHashesSiblingsArrayLength",
+      "inputs": []
+    },
+    {
+      "type": "error",
+      "name": "InvalidOutputsMerkleRoot",
+      "inputs": [
+        {
+          "name": "outputsMerkleRoot",
+          "type": "bytes32",
+          "internalType": "bytes32"
+        }
+      ]
+    },
+    {
+      "type": "error",
+      "name": "InvalidWithdrawalConfig",
+      "inputs": [
+        {
+          "name": "withdrawalConfig",
+          "type": "tuple",
+          "internalType": "struct WithdrawalConfig",
+          "components": [
+            {
+              "name": "guardian",
+              "type": "address",
+              "internalType": "address"
+            },
+            {
+              "name": "log2LeavesPerAccount",
+              "type": "uint8",
+              "internalType": "uint8"
+            },
+            {
+              "name": "log2MaxNumOfAccounts",
+              "type": "uint8",
+              "internalType": "uint8"
+            },
+            {
+              "name": "accountsDriveStartIndex",
+              "type": "uint64",
+              "internalType": "uint64"
+            },
+            {
+              "name": "withdrawalOutputBuilder",
+              "type": "address",
+              "internalType": "contract IWithdrawalOutputBuilder"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "type": "error",
+      "name": "NotDeploymentBlock",
+      "inputs": []
+    },
+    {
+      "type": "error",
+      "name": "NotForeclosed",
+      "inputs": []
+    },
+    {
+      "type": "error",
+      "name": "NotGuardian",
+      "inputs": []
+    },
+    {
+      "type": "error",
+      "name": "OutputNotExecutable",
+      "inputs": [
+        {
+          "name": "output",
+          "type": "bytes",
+          "internalType": "bytes"
+        }
+      ]
+    },
+    {
+      "type": "error",
+      "name": "OutputNotReexecutable",
+      "inputs": [
+        {
+          "name": "output",
+          "type": "bytes",
+          "internalType": "bytes"
+        }
+      ]
+    },
+    {
+      "type": "error",
+      "name": "OwnableInvalidOwner",
+      "inputs": [
+        {
+          "name": "owner",
+          "type": "address",
+          "internalType": "address"
+        }
+      ]
+    },
+    {
+      "type": "error",
+      "name": "OwnableUnauthorizedAccount",
+      "inputs": [
+        {
+          "name": "account",
+          "type": "address",
+          "internalType": "address"
+        }
+      ]
+    },
+    {
+      "type": "error",
+      "name": "RefundAlreadyIssued",
+      "inputs": [
+        {
+          "name": "inputIndex",
+          "type": "uint256",
+          "internalType": "uint256"
+        }
+      ]
+    },
+    {
+      "type": "error",
+      "name": "TargetHasNoCode",
+      "inputs": [
+        {
+          "name": "target",
+          "type": "address",
+          "internalType": "address"
+        }
+      ]
+    },
+    {
+      "type": "error",
+      "name": "UnexpectedFinalStackDepth",
+      "inputs": [
+        {
+          "name": "stackDepth",
+          "type": "uint256",
+          "internalType": "uint256"
+        }
+      ]
+    },
+    {
+      "type": "error",
+      "name": "UnknownInputSender",
+      "inputs": [
+        {
+          "name": "inputSender",
+          "type": "address",
+          "internalType": "address"
+        }
+      ]
+    }
+  ]
+}

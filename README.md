@@ -21,23 +21,25 @@ the `dkjson` and LuaSocket Lua libraries. A validator also needs Foundry's `cast
 make install PREFIX=/usr/local
 ```
 
-This installs the `crisium` command and `crisium-avert.sh` in `PREFIX/bin`, and the Lua modules in
-`PREFIX/share/lua/5.4`. `DESTDIR` stages the installation for a package. `make install-adversaries` also installs
-the scripted adversaries the tests use, as the modules `crisium.adversary.*`, which a validator runs with
-`--player`.
+This installs the `crisium` command and `crisium-avert.sh` in `PREFIX/bin`, the Lua modules in
+`PREFIX/share/lua/5.4`, and the ABIs of Dave's contracts in `PREFIX/share/crisium/dave`. `DESTDIR` stages the
+installation for a package. `make install-adversaries` also installs the scripted adversaries the tests use, as the
+modules `crisium.adversary.*`, which a validator runs with `--player`.
 
-crisium reads the ABIs of Dave's contracts from the directory given as `--dave`, a Dave checkout at the release
-`dependencies.lock` pins, with the `out` directories that Dave's `just build-smart-contracts` leaves in
-`prt/contracts` and `cartesi-rollups/contracts`. The PRT image has one in `/opt/dave`.
+The ABIs come from the Dave release `dependencies.lock` pins, and are kept in `contracts/dave`. After a change to
+that release, `make prt-image-exec CONTAINER_COMMAND='make update-dave-abis'` writes them again from the PRT image's
+build of Dave, and `check-dave-abis` fails while they differ. `--dave` replaces them with the ones in a Dave
+checkout, with the `out` directories that Dave's `just build-smart-contracts` leaves in `prt/contracts` and
+`cartesi-rollups/contracts`.
 
 ## Running
 
-A sentinel needs the node's RPC endpoint, the application's address, a state directory, a checkpoint directory, and
-Dave's contracts, and, while epoch 0 has no checkpoint, the application's template.
+A sentinel needs the node's RPC endpoint, the application's address, a state directory, a checkpoint directory, and,
+while epoch 0 has no checkpoint, the application's template.
 
 ```sh
 crisium --rpc=URL --application=ADDRESS --state=DIRECTORY --checkpoints=DIRECTORY \
-    --dave=DIRECTORY --template=DIRECTORY
+    --template=DIRECTORY
 ```
 
 From the application's address, crisium discovers the consensus, the input box and the tournament factory. It follows

@@ -45,6 +45,9 @@ jobs:
       - name: Check format and lint
         run: make prt-image-exec CONTAINER_COMMAND='make check-format-lua check-lua'
 
+      - name: Check the ABIs of Dave's contracts
+        run: make prt-image-exec CONTAINER_COMMAND='make check-dave-abis'
+
   test:
     name: Test (${{ matrix.platform.arch }})
     needs: build
