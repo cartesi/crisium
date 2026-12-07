@@ -28,7 +28,8 @@ modules `crisium.adversary.*`, which a validator runs with `--player`.
 
 Each release attaches `crisium.tar.gz`, the installation that `make install` and `make install-adversaries` stage
 under `/usr`, with its SHA-256 checksum in the release notes, and the `dependencies.lock` it was tested with.
-`make release-tarball` makes it in `build`, with GNU tar.
+`make release-tarball` makes it in `build`, with GNU tar. The version is set in the `Makefile`, and `make version`
+prints it.
 
 The ABIs come from the Dave release `dependencies.lock` pins, and are kept in `contracts/dave`. After a change to
 that release, `make prt-image-exec CONTAINER_COMMAND='make update-dave-abis'` writes them again from the PRT image's
@@ -65,9 +66,9 @@ crisium --mode=validator --keystore=FILE --password-file=FILE ...
 
 crisium observes inputs at the `finalized` block and dispute events four blocks behind the tip, unless
 `--input-policy` and `--dispute-policy` choose otherwise. With `--ws=URL`, crisium waits for the node to push new block
-headers, and still reads the tip once per `--poll-interval` in case it missed one. The full list of options is at the
-top of [src/crisium.lua](src/crisium.lua). `crisium-avert.sh PID_FILE crisium ...` relaunches crisium whenever it
-exits.
+headers, and still reads the tip once per `--poll-interval` in case it missed one. `crisium --help` describes every
+option, and `crisium --version` prints the version. `crisium-avert.sh PID_FILE crisium ...` relaunches crisium
+whenever it exits.
 
 By default crisium prints each anomaly to stderr as `<label>: <kind> <message>`. With `--anomaly-handler=MODULE`, it
 calls the function the Lua module `MODULE` returns with each anomaly's kind and message instead. The handler runs

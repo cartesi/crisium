@@ -1,3 +1,11 @@
+# The version of crisium. make version prints it, and src/crisium/version.lua, which crisium --version
+# reads, is made from tools/template/version.lua.template.
+CRISIUM_VERSION_MAJOR=0
+CRISIUM_VERSION_MINOR=1
+CRISIUM_VERSION_PATCH=0
+CRISIUM_VERSION_LABEL=
+CRISIUM_VERSION=$(CRISIUM_VERSION_MAJOR).$(CRISIUM_VERSION_MINOR).$(CRISIUM_VERSION_PATCH)$(CRISIUM_VERSION_LABEL)
+
 # Docker image tag of the PRT image.
 TAG ?= devel
 
@@ -112,7 +120,7 @@ test-prt-proofs: prt-container-exec
 # The demo. The PRT image plays the chain, and deployment, mining, narration, and every player run
 # on the host, whose filesystem has reflinks. The Dave artifacts the host reads are copied from the
 # image, once per image id.
-test-prt-bridge:
+test-prt-bridge: src/crisium/version.lua
 	@set -e; \
 	dave="$(REPLACE_CACHE_DIR)/dave-$$(docker image inspect --format '{{.Id}}' $(PRT_IMAGE):$(TAG) | cut -c8-19)"; \
 	if [ ! -d "$$dave" ]; then \
@@ -135,7 +143,7 @@ test-prt-bridge:
 # Runs CONTAINER_COMMAND in the PRT image, over the current sources. A host directory in PRT_TMPDIR,
 # such as one on a filesystem with reflinks, is mounted at the same path and holds the temporary files.
 PRT_TMPDIR ?=
-prt-image-exec:
+prt-image-exec: src/crisium/version.lua
 	docker run --rm $(DOCKER_PLATFORM) --entrypoint bash --user "$$(id -u):$$(id -g)" \
 		$(PRT_OBSERVATION_ENV) \
 		-e PRT_OUTPUT_DIR=/work/cache/prt-chain \
@@ -280,6 +288,7 @@ INSTALL_FILE= install -m0644
 INSTALL_EXEC= install -m0755
 CHMOD_EXEC= chmod 0755
 CRISIUM_TO_LUA_PATH= \
+    src/crisium/version.lua \
     src/crisium/bridge.lua \
     src/crisium/command.lua \
     src/crisium/durable-driver.lua \
@@ -318,7 +327,7 @@ DAVE_ABIS= \
 $(BIN_INSTALL_PATH) $(LUA_INSTALL_PATH)/crisium $(LUA_INSTALL_PATH)/crisium/adversary:
 	mkdir -m 0755 -p $@
 
-install-lua-libs: $(LUA_INSTALL_PATH)/crisium
+install-lua-libs: $(LUA_INSTALL_PATH)/crisium src/crisium/version.lua
 	$(INSTALL_FILE) src/crisium.lua $(LUA_INSTALL_PATH)
 	$(INSTALL_FILE) $(CRISIUM_TO_LUA_PATH) $(LUA_INSTALL_PATH)/crisium
 
@@ -376,9 +385,17 @@ release-tarball:
 test-release-tarball:
 	$(MAKE) prt-image-exec CONTAINER_COMMAND='make release-tarball'
 	docker run --rm $(DOCKER_PLATFORM) --entrypoint bash -v "$(CURDIR):/work:ro" -w /work \
-	    $(PRT_IMAGE):$(TAG) tests/release-test.sh $(RELEASE_TARBALL)
+	    $(PRT_IMAGE):$(TAG) tests/release-test.sh $(RELEASE_TARBALL) $(CRISIUM_VERSION)
 
-# Also removes the fixture application's build
+.PHONY: version
+version:
+	@echo $(CRISIUM_VERSION)
+
+src/crisium/version.lua: tools/template/version.lua.template Makefile
+	sed "s|CRISIUM_VERSION_MAJOR|$(CRISIUM_VERSION_MAJOR)|g;s|CRISIUM_VERSION_MINOR|$(CRISIUM_VERSION_MINOR)|g;s|CRISIUM_VERSION_PATCH|$(CRISIUM_VERSION_PATCH)|g;s|CRISIUM_VERSION_LABEL|$(CRISIUM_VERSION_LABEL)|g" $< > $@
+
+# Also removes the fixture application's build and the generated version module
 clean:
 	rm -rf cache
 	rm -rf build
+	rm -f src/crisium/version.lua

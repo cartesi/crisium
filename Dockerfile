@@ -119,9 +119,10 @@ FROM contracts AS runtime
 COPY Makefile dependencies.lock /opt/prt/
 COPY src /opt/prt/src
 COPY tests /opt/prt/tests
+COPY tools /opt/prt/tools
 COPY --from=fixture-app /opt/prt/build/fixture/app.bin /opt/prt/build/fixture/app.bin
 ENV PRT_OUTPUT_DIR=/work
-RUN make -C /opt/prt RECIPE_TEST_ENV=yes prt-demo-fixture
+RUN make -C /opt/prt src/crisium/version.lua && make -C /opt/prt RECIPE_TEST_ENV=yes prt-demo-fixture
 WORKDIR /work
 ENTRYPOINT ["bash", "/opt/prt/tests/demo.sh"]
 CMD ["disputes"]

@@ -327,6 +327,21 @@ do
         local ok, err = pcall(assert(loadfile(path, "t", environment)))
         assert(not ok and tostring(err):find(message, 1, true), tostring(err))
     end
+    -- --version-json reports the version make writes, and --help describes every option crisium accepts.
+    local version = require("crisium.version")
+    local reported = assert(require("dkjson").decode(command.run({ "lua5.4", path, "--version-json" })))
+    for _, field in ipairs({ "version", "version_major", "version_minor", "version_patch", "version_label" }) do
+        assert(reported[field] == version[field:upper()], "--version-json reports a wrong " .. field)
+    end
+    assert(command.run({ "lua5.4", path, "--version" }):find("crisium " .. version.VERSION .. "\n", 1, true))
+    local help = command.run({ "lua5.4", path, "--help" })
+    local source = assert(io.open(path)):read("a")
+    local described = 0
+    for option in source:gmatch('\n        "(%-%-[%w-]+)=?",\n') do
+        assert(help:find("\n  " .. option:gsub("%-", "%%-") .. "[=\n]"), "--help does not describe " .. option)
+        described = described + 1
+    end
+    assert(described >= 28, "the options were not found in crisium.lua")
     fails({ "--anomaly-hanlder=alerts" }, "unrecognized option --anomaly-hanlder=alerts")
     fails({ "--keep-epoch=2" }, "unrecognized option --keep-epoch=2")
     fails({ "--anomaly-handler-extra=alerts" }, "unrecognized option --anomaly-handler-extra=alerts")

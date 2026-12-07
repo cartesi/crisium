@@ -18,6 +18,8 @@ the crisium of machine-emulator v0.23.0.
 - Added the no-rollback and idle adversaries to `--player`
 - Added the `--template` option
 - Added the `--min-priority-fee` option
+- Added the `--help` option
+- Added the `--version` and `--version-json` options
 
 ### Changed
 - Changed `--dave` to be optional when the ABIs of Dave's contracts are installed

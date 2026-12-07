@@ -19,26 +19,7 @@
 -- when an unsettled epoch has been staged for that many observed blocks and a registered sentry has
 -- not submitted a claim. A validator plays the dispute.
 --
--- Usage: lua5.4 crisium.lua --rpc=URL --application=ADDRESS --state=DIRECTORY --checkpoints=DIRECTORY
---     [--dave=DIRECTORY] [OPTION...]
--- A validator also takes --mode=validator --keystore=FILE --password-file=FILE.
--- crisium reads the ABIs of Dave's contracts from --dave, or without it from CRISIUM_DAVE_PATH, which the
--- crisium command sets to the installed ABIs.
---
--- Tests replace a validator's honest player with --player=MODULE[:ARGUMENT...]. MODULE is a Lua module,
--- found through LUA_PATH, that returns a constructor. crisium calls it in place of the honest player's,
--- with the application contract, the player options, and the arguments as text. Such a player keeps no
--- epoch directories or checkpoints, so crisium neither creates nor removes them for it. A sentinel
--- computes honest claims and takes no --player.
--- The options are --label=NAME, --first-epoch=N,
--- --keep-epochs=N, --cleanup=no, --input-policy=POLICY, --dispute-policy=POLICY,
--- --status-file=FILE, --ws=URL (the node's WebSocket endpoint, which pushes new block headers),
--- --poll-interval=SECONDS, the fee limits --bump-blocks=N, --bump-percent=N, --max-fee=WEI,
--- --min-priority-fee=WEI, and --max-priority-fee=WEI, and --anomaly-handler=MODULE. The priority fee is the
--- node's suggestion, kept within the two priority limits. After every pass the player writes its status to
--- the status file, for a harness that mines the chain. MODULE is a Lua module, found through LUA_PATH,
--- that returns a function the player calls with each anomaly's kind and message. It must return quickly,
--- since it runs inside a pass. Without it, the player prints each anomaly to stderr.
+-- crisium --help describes every option.
 local cartesi = require("cartesi")
 local evmu = require("cartesi.evmu")
 local fs = require("cartesi.filesystem")
@@ -52,6 +33,129 @@ local epoch = require("crisium.epoch")
 local log_history = require("crisium.log-history")
 local bridge = require("crisium.bridge")
 local websocket = require("crisium.websocket")
+local version = require("crisium.version")
+
+local function print_help()
+    print([=[
+Usage:
+
+  crisium --rpc=<url> --application=<address> --state=<directory> --checkpoints=<directory> [options]
+
+crisium follows the epochs of a Dave application and plays their disputes. it runs as a sentinel, which
+signs nothing and reports anomalies, or as a validator, which plays the disputes.
+
+where options are:
+  --help
+    display this information.
+
+  --version
+    display crisium version information and exit.
+
+  --version-json
+    display crisium semantic version and exit.
+
+  --rpc=<url>
+    the node's JSON-RPC endpoint. required.
+
+  --application=<address>
+    the application's address, from which crisium discovers the consensus, the input box
+    and the tournament factory. required.
+
+  --state=<directory>
+    the state directory, which holds the transaction journal, the inputs of each epoch
+    crisium follows, and one epoch directory per epoch, from which crisium resumes. required.
+
+  --checkpoints=<directory>
+    the checkpoint directory. epoch N starts from the machine in its epoch-N, and at each
+    seal crisium stores the next epoch's checkpoint there. required.
+
+  --template=<directory>
+    the stored machine of the application's template, from which crisium stores the
+    checkpoint of epoch 0 when it is missing.
+
+  --dave=<directory>
+    a Dave checkout whose contracts are built, with the ABIs crisium reads. by default,
+    crisium reads them from the directory in CRISIUM_DAVE_PATH, which the crisium command
+    sets to the installed ABIs.
+
+  --mode=<mode>
+    sentinel or validator (default: sentinel).
+
+  --keystore=<file>
+    the keystore of the validator's account, which no other process may use.
+    required by a validator.
+
+  --password-file=<file>
+    the file with the keystore's password. required by a validator.
+
+  --player=<module>[:<argument>...]
+    replace a validator's honest player. the Lua module <module> returns a constructor,
+    which crisium calls with the application contract, the player options, and the
+    arguments as text. such a player keeps no epoch directories or checkpoints.
+    the modules crisium.adversary.* are the scripted adversaries of the tests.
+
+  --label=<name>
+    the name that prefixes each anomaly (default: honest for a validator, sentinel for
+    a sentinel).
+
+  --first-epoch=<number>
+    the first epoch crisium follows, unless the oldest checkpoint present is later
+    (default: 0).
+
+  --keep-epochs=<number>
+    the number of finished epochs whose checkpoints and epoch directories crisium keeps
+    (default: 1).
+
+  --cleanup=no
+    leave the permissionless cleanup transactions, such as accepting a staged result, to
+    other players.
+
+  --input-policy=<policy>
+    the block at which crisium observes inputs: finalized, safe, or a number of blocks
+    behind the tip (default: finalized).
+
+  --dispute-policy=<policy>
+    the block at which crisium observes dispute events, as in --input-policy (default: 4).
+
+  --warning-blocks=<number>
+    report deadline_near for an action whose window closes within <number> blocks,
+    stalled_action for an action without a window that has been due for that many blocks,
+    and sentry_claim_missing when an unsettled epoch has been staged for that many observed
+    blocks without a claim from a registered sentry (default: 10).
+
+  --anomaly-handler=<module>
+    call the function the Lua module <module> returns with each anomaly's kind and
+    message, instead of printing each anomaly to stderr. the function runs inside crisium's
+    pass, so it must return quickly.
+
+  --status-file=<file>
+    write the player's status to <file> after every pass.
+
+  --ws=<url>
+    the node's WebSocket endpoint, which pushes new block headers.
+
+  --poll-interval=<seconds>
+    how often crisium reads the tip when no new block header arrives (default: 1).
+
+  --bump-blocks=<number>
+    the number of blocks after which crisium replaces a pending transaction with higher
+    fees (default: 3).
+
+  --bump-percent=<number>
+    the percentage by which a replacement raises the fees (default: 15).
+
+  --max-fee=<wei>
+    the maximum fee per gas (default: 100000000000).
+
+  --min-priority-fee=<wei>
+  --max-priority-fee=<wei>
+    the limits of the priority fee per gas, which is the node's suggestion kept within
+    them (defaults: 1000000000 and 10000000000).
+
+crisium finds the Lua modules of --player and --anomaly-handler through LUA_PATH_5_4, or
+LUA_PATH when LUA_PATH_5_4 is not set. the crisium command sets LUA_PATH_5_4.
+]=])
+end
 
 local cmdline = {
     mode = "sentinel",
@@ -69,6 +173,35 @@ local cmdline = {
 -- As in cartesi-machine.lua, each entry declares a name, its handler, and an optional
 -- completion hint. A trailing '=' marks an option that takes a value.
 local options = {
+    {
+        "--help",
+        function()
+            print_help()
+            os.exit()
+        end,
+    },
+    {
+        "--version",
+        function()
+            print(string.format("crisium %s", version.VERSION))
+            print(string.format("cartesi machine %s", cartesi.VERSION))
+            print("Copyright Cartesi and individual authors.")
+            os.exit()
+        end,
+    },
+    {
+        "--version-json",
+        function()
+            print("{")
+            print(string.format('  "version": "%s",', version.VERSION))
+            print(string.format('  "version_major": %d,', version.VERSION_MAJOR))
+            print(string.format('  "version_minor": %d,', version.VERSION_MINOR))
+            print(string.format('  "version_patch": %d,', version.VERSION_PATCH))
+            print(string.format('  "version_label": "%s"', version.VERSION_LABEL))
+            print("}")
+            os.exit()
+        end,
+    },
     {
         "--rpc=",
         function(_, _, value)
