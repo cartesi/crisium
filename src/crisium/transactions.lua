@@ -164,6 +164,11 @@ function methods:fees(previous, block)
     return tostring(fee), tostring(priority)
 end
 
+-- Whether the block after tip is in the window of intent. Cancelling obsolete work has no window.
+local function is_due(intent, tip)
+    return not intent or (tip + 1 >= intent.first and tip + 1 < intent.last)
+end
+
 -- intent is either the currently eligible job or nil (cancel obsolete work).
 -- A call publishes at most once and never waits for mining. Caller must supply
 -- a fresh, canonical observation and must revalidate jobs on every tick.
@@ -180,7 +185,7 @@ function methods:submit(intent, observation)
     if not intent and not previous then
         return { waiting = true }
     end
-    if intent and (tip + 1 < intent.first or tip + 1 >= intent.last) then
+    if not is_due(intent, tip) then
         return { waiting = true }
     end
     local exhausted_gas
@@ -285,8 +290,9 @@ function methods:submit(intent, observation)
         }
     end
     candidate.raw, candidate.hash = signer:sign(candidate)
-    local _, current_hash = self.chain:head()
-    if current_hash ~= block.hash or not self.chain:is_canonical(observation.head, observation.hash) then
+    -- Signing can outlast a block. The candidate is still useful while its window holds the block after the
+    -- current tip and the observation its job came from is still canonical.
+    if not is_due(intent, self.chain:head()) or not self.chain:is_canonical(observation.head, observation.hash) then
         return { waiting = true }
     end
     if not state.first_nonce then
