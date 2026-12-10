@@ -123,6 +123,10 @@ where options are:
     and sentry_claim_missing when an unsettled epoch has been staged for that many observed
     blocks without a claim from a registered sentry (default: 10).
 
+  --backlog-blocks=<number>
+    report falling_behind_inputs when crisium received an input <number> or more blocks ago and
+    has not yet run it (default: 64).
+
   --anomaly-handler=<module>
     call the function the Lua module <module> returns with each anomaly's kind and
     message, instead of printing each anomaly to stderr. the function runs inside crisium's
@@ -160,6 +164,7 @@ end
 local cmdline = {
     mode = "sentinel",
     warning_blocks = 10,
+    backlog_blocks = 64,
     keep_epochs = 1,
     first_epoch = 0,
     input_policy = "finalized",
@@ -291,6 +296,15 @@ local options = {
             local number = math.tointeger(tonumber(value))
             assert(number and number >= 0, "invalid number of warning blocks")
             cmdline.warning_blocks = number
+        end,
+        "number",
+    },
+    {
+        "--backlog-blocks=",
+        function(_, _, value)
+            local number = math.tointeger(tonumber(value))
+            assert(number and number >= 0, "invalid number of backlog blocks")
+            cmdline.backlog_blocks = number
         end,
         "number",
     },
@@ -685,6 +699,7 @@ local function open_epochs()
             signer = signer,
             sentinel = not validator,
             warning_blocks = cmdline.warning_blocks,
+            backlog_blocks = cmdline.backlog_blocks,
             label = label,
             cleanup = cmdline.cleanup ~= "no",
             claim_staging_period = staging_period,
@@ -791,7 +806,7 @@ while true do
         -- A new block follows the idle time of the previous one
         if last_hash and tip_hash ~= last_hash then
             for _, listener in ipairs(listeners) do
-                listener.player:check_backlog()
+                listener:check_backlog(tip)
             end
         end
         local status = pass()

@@ -792,8 +792,8 @@ do
 end
 
 -- A player keeps inputs pending and runs them in idle time, one per call and in order. The seal runs any still
--- pending, and the claim matches a player that runs each input as it arrives. More pending inputs than the
--- cache's gap are reported once each time it starts.
+-- pending, and the claim matches a player that runs each input as it arrives. The player counts the inputs
+-- still pending.
 do
     local inputs = {}
     for i = 1, 5 do
@@ -803,10 +803,6 @@ do
         return new_test_player()
     end
     local deferring, immediate = new_player(), new_player()
-    local reports = {}
-    function deferring.report_anomaly(_, kind, fmt, ...)
-        reports[#reports + 1] = { kind = kind, message = string.format(fmt, ...) }
-    end
     local handlers = deferring.event_handler
     local root = deferring.epoch_pair.machine:get_root_hash()
     for i = 1, 3 do
@@ -815,23 +811,18 @@ do
     handlers.input_added(deferring, 0, fixture_input(keccak("repeated input")))
     assert(deferring.input_count == 0 and deferring.pending_input_count == 3, "an input ran or was lost while pending")
     assert(deferring.epoch_pair.machine:get_root_hash() == root, "a pending input changed the machine")
-    deferring:check_backlog()
-    deferring:check_backlog()
-    assert(
-        #reports == 1 and reports[1].kind == "falling_behind" and reports[1].message == "at input 0: 3 inputs pending",
-        "the backlog was not reported once"
-    )
+    assert(deferring:get_pending_input_count() == 3, "the pending inputs were not counted")
     assert(handlers.idle(deferring) and deferring.input_count == 1, "idle did not run one input")
     assert(deferring.epoch_pair.machine:get_root_hash() == inputs[1], "idle ran the wrong input")
     assert(handlers.idle(deferring) and deferring.input_count == 2, "idle stopped with inputs remaining")
-    deferring:check_backlog()
+    assert(deferring:get_pending_input_count() == 1, "a run input is still counted as pending")
     for i = 4, 5 do
         handlers.input_added(deferring, i - 1, fixture_input(inputs[i]))
     end
-    deferring:check_backlog()
-    assert(#reports == 2 and reports[2].message == "at input 2: 3 inputs pending", "a new backlog was not reported")
+    assert(deferring:get_pending_input_count() == 3, "a new pending input was not counted")
     handlers.epoch_sealed(deferring, 5)
     assert(deferring.input_count == 5 and not handlers.idle(deferring), "the seal left inputs unrun")
+    assert(deferring:get_pending_input_count() == 0, "the seal left inputs counted as pending")
     for i, input in ipairs(inputs) do
         add_input(immediate, i - 1, fixture_input(input))
     end

@@ -1330,19 +1330,9 @@ function player_meta.__index:run_pending_inputs()
     end
 end
 
--- Called at each new block, after the idle time of the previous one. More pending inputs than the cache's gap
--- between boundaries means the player is not keeping up with its inputs. It is reported once each time it starts.
-function player_meta.__index:check_backlog()
-    local behind = self.pending_input_count > self.machine_cache.input_gap
-    if behind and not self.falling_behind then
-        self:report_anomaly(
-            "falling_behind",
-            "at input %d: %d inputs pending",
-            self.input_count,
-            self.pending_input_count
-        )
-    end
-    self.falling_behind = behind
+-- The number of inputs delivered and not yet run. They are the last ones delivered.
+function player_meta.__index:get_pending_input_count()
+    return self.pending_input_count
 end
 
 -- Advances the epoch pair over the next pending input. The pair is scoped while it runs, so an error releases
