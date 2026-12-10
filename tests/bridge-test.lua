@@ -377,6 +377,7 @@ do
         "--state=state",
         "--checkpoints=checkpoints",
         "--template=template",
+        "--outputs-frontier=frontier.json",
         "--dave=dave",
         "--mode=validator",
         "--keystore=key",

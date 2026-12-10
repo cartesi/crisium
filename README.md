@@ -51,7 +51,9 @@ From the application's address, crisium discovers the consensus, the input box a
 every epoch from `--first-epoch` (0 by default) or the oldest checkpoint present, whichever comes later. Epoch N starts
 from the machine in `epoch-N` of the checkpoint directory, which the epoch's seal must match. When epoch 0's checkpoint
 is missing, crisium stores it from `--template`, the stored machine of the application's template, which must have the
-template hash the application names. At each seal, it stores the next epoch's checkpoint.
+template hash the application names. A template that already commits to outputs also needs `--outputs-frontier`, the
+frontier of those outputs, for crisium to check the outputs Merkle root. At each seal, it stores the next epoch's
+checkpoint.
 
 The state directory holds the transaction journal, the inputs of each epoch crisium follows, and one epoch directory
 per epoch, from which a relaunched crisium resumes. crisium removes an epoch's inputs once the epoch finishes. It keeps

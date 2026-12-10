@@ -112,6 +112,8 @@ end
 local bootstrap <close> = prt.new_player({ initial_state_hash = cartesi.fromhex(initial_hash), geometry = geometry }, {
     driver = durable_driver,
     label = "bootstrap",
+    -- The template commits to no outputs
+    previous_outputs_frontier = hash_tree.frontier(cartesi.ROLLUP_LOG2_MAX_OUTPUT_COUNT, "keccak256"),
     epoch_directory = "epoch-0",
     checkpoint_directory = "checkpoint-1",
 })

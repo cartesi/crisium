@@ -24,6 +24,7 @@ the crisium of machine-emulator v0.23.0.
 - Added the `--version` and `--version-json` options
 - Added the `--backlog-blocks` option
 - Added the `--machine-cache-capacity` option
+- Added the `--outputs-frontier` option, the frontier of the outputs a template already commits to
 - Added the `falling_behind_dispute` anomaly, reported when a commitment or a move takes longer than the budget of
   Dave's clocks
 
@@ -46,6 +47,8 @@ the crisium of machine-emulator v0.23.0.
 - Removed the `--kind` option, which `--player` replaces
 
 ### Fixed
+- Fixed crisium refusing a template that already commits to outputs. Without `--outputs-frontier`, it does not check
+  the outputs Merkle root of such an application, and says so when it starts
 - Fixed a settled epoch being retired while one of its transactions could still be reopened by a reorganization,
   where it would block the moves of the live epochs
 - Fixed crisium stopping when the tip moves back under a numeric `--input-policy` past an input it already delivered

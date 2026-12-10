@@ -182,10 +182,15 @@ local function with_test_machine(construct, geometry, machine)
     return player, player.machine_cache
 end
 
--- An honest player. Its cache keeps 8 entries unless the options say otherwise, so the cases exercise eviction.
+-- An honest player at genesis, with an empty outputs frontier unless the options give one. Its cache keeps 8
+-- entries unless the options say otherwise, so the cases exercise eviction.
 local function new_test_player(geometry, machine, options)
     return with_test_machine(function(dapp_contract, driver)
-        local player_options = { driver = driver, machine_cache_capacity = 8 }
+        local player_options = {
+            driver = driver,
+            machine_cache_capacity = 8,
+            previous_outputs_frontier = hash_tree.frontier(cartesi.ROLLUP_LOG2_MAX_OUTPUT_COUNT, "keccak256"),
+        }
         for name, value in pairs(options or {}) do
             player_options[name] = value
         end
@@ -193,9 +198,15 @@ local function new_test_player(geometry, machine, options)
     end, geometry, machine)
 end
 
--- A player on the durable driver in the epoch directory, with new_player's other options.
+-- A player on the durable driver in the epoch directory, with new_player's other options. It starts at genesis,
+-- with an empty outputs frontier, unless the options give one.
 local function new_stored_player(contract, label, epoch_directory, options)
-    local player_options = { driver = durable_driver, label = label, epoch_directory = epoch_directory }
+    local player_options = {
+        driver = durable_driver,
+        label = label,
+        epoch_directory = epoch_directory,
+        previous_outputs_frontier = hash_tree.frontier(cartesi.ROLLUP_LOG2_MAX_OUTPUT_COUNT, "keccak256"),
+    }
     for name, value in pairs(options or {}) do
         player_options[name] = value
     end
@@ -734,12 +745,21 @@ end
 -- Outputs and anomalies
 --------------------------------------------------------------------------------
 
--- An accept whose root is not the root of the input's outputs is reported, and the player still seals.
-do
-    local player = new_test_player()
+-- An accept whose root is not the root of the input's outputs is reported, and the player still seals. A
+-- player without an outputs frontier, whose template commits to outputs it does not know, reports no mismatch
+-- at the epoch's start or at an input.
+for _, check in ipairs({ true, false }) do
     local reports = {}
-    function player.report_anomaly(_, kind, fmt, ...)
-        reports[#reports + 1] = { kind = kind, message = string.format(fmt, ...) }
+    local function handler(kind, message)
+        reports[#reports + 1] = { kind = kind, message = message }
+    end
+    local player
+    if check then
+        player = new_test_player(nil, nil, { anomaly_handler = handler })
+    else
+        player = with_test_machine(function(dapp_contract, driver)
+            return prt.new_player(dapp_contract, { driver = driver, anomaly_handler = handler })
+        end, nil, new_fake_machine(keccak("fixture initial"), nil, nil, keccak("template outputs")))
     end
     local machine = player.epoch_pair.machine
     local send = machine.send_cmio_response
@@ -750,10 +770,14 @@ do
     -- The fake machine takes the delivered input as its root hash
     player.event_handler.input_added(player, 0, fixture_input(keccak("input")))
     player.event_handler.epoch_sealed(player, 1)
-    assert(
-        #reports == 1 and reports[1].kind == "outputs_merkle_root_mismatch" and reports[1].message == "at input 0",
-        "the mismatch was not reported once"
-    )
+    if check then
+        assert(
+            #reports == 1 and reports[1].kind == "outputs_merkle_root_mismatch" and reports[1].message == "at input 0",
+            "the mismatch was not reported once"
+        )
+    else
+        assert(#reports == 0, "a player that does not check the outputs Merkle root reported a mismatch")
+    end
     getmetatable(player).__close(player)
 end
 
@@ -3254,6 +3278,121 @@ do
         if message == "at input 0" then
             player.event_handler.epoch_sealed(player, 0)
         end
+    end
+end
+
+-- A template that already commits to outputs stores the checkpoint of epoch 0 with the outputs frontier given for
+-- it, whose root must be the template's. Without one, the checkpoint has no outputs frontier. Either way a player
+-- from it reports no mismatch, and the next checkpoint has an outputs frontier only if this one has.
+do
+    local template_directory = temporary_directory .. "/outputs-template"
+    local frontier_path = temporary_directory .. "/outputs-template-frontier.json"
+    local other_frontier_path = temporary_directory .. "/outputs-template-other-frontier.json"
+    local checkpoint_directory = temporary_directory .. "/outputs-template-checkpoint"
+    local next_checkpoint_directory = temporary_directory .. "/outputs-template-next-checkpoint"
+    local function remove_checkpoint(directory)
+        if fs.exists(directory) then
+            fs.remove_file(directory .. "/epoch.json")
+            if fs.exists(directory .. "/outputs-frontier.json") then
+                fs.remove_file(directory .. "/outputs-frontier.json")
+            end
+            cartesi.machine:remove_stored(directory)
+        end
+    end
+    local _ <close> = setmetatable({}, {
+        __close = function()
+            remove_checkpoint(checkpoint_directory)
+            remove_checkpoint(next_checkpoint_directory)
+            if fs.exists(checkpoint_directory .. ".tmp") then
+                cartesi.machine:remove_stored(checkpoint_directory .. ".tmp")
+            end
+            for _, path in ipairs({ frontier_path, other_frontier_path }) do
+                if fs.exists(path) then
+                    fs.remove_file(path)
+                end
+            end
+            cartesi.machine:remove_stored(template_directory)
+        end,
+    })
+    local frontier = hash_tree.frontier(cartesi.ROLLUP_LOG2_MAX_OUTPUT_COUNT, "keccak256")
+    hash_tree.frontier_push_back(frontier, keccak("earlier output"))
+    hash_tree.frontier_store(frontier, frontier_path)
+    local other_frontier = hash_tree.frontier(cartesi.ROLLUP_LOG2_MAX_OUTPUT_COUNT, "keccak256")
+    hash_tree.frontier_push_back(other_frontier, keccak("other output"))
+    hash_tree.frontier_store(other_frontier, other_frontier_path)
+    local template <close> = cartesi.machine({ ram = { length = 4096 } })
+    template:write_reg("iflags_Y", 1)
+    template:write_reg(
+        "htif_tohost",
+        (cartesi.HTIF_DEV_YIELD << 56)
+            | (cartesi.HTIF_YIELD_CMD_MANUAL << 48)
+            | (cartesi.HTIF_YIELD_MANUAL_REASON_RX_ACCEPTED << 32)
+    )
+    template:write_memory(cartesi.AR_CMIO_TX_BUFFER_START, hash_tree.frontier_get_root_hash(frontier))
+    local template_hash = template:get_root_hash()
+    template:store(template_directory)
+    template:destroy()
+    local geometry = prt.new_geometry(10)
+    local stored = pcall(
+        prt.store_first_epoch_checkpoint,
+        template_directory,
+        geometry,
+        checkpoint_directory,
+        template_hash,
+        other_frontier_path
+    )
+    assert(not stored and not fs.exists(checkpoint_directory), "a frontier of other outputs was accepted")
+    for _, given in ipairs({ true, false }) do
+        prt.store_first_epoch_checkpoint(
+            template_directory,
+            geometry,
+            checkpoint_directory,
+            template_hash,
+            given and frontier_path or nil
+        )
+        local dapp_contract, outputs_frontier, manifest = prt.load_epoch_checkpoint(checkpoint_directory)
+        if given then
+            assert(
+                outputs_frontier and manifest.output_count == 1,
+                "the checkpoint lost the frontier of the template's outputs"
+            )
+        else
+            assert(not outputs_frontier and manifest.output_count == nil, "the checkpoint has an outputs frontier")
+        end
+        local received = {}
+        do
+            local epoch_directory = fs.create_temporary_directory(temporary_directory, "outputs-template-epoch-")
+            local _ <close> = setmetatable({}, {
+                __close = function()
+                    remove_epoch_directory(epoch_directory)
+                end,
+            })
+            local function new_player()
+                return prt.new_player(dapp_contract, {
+                    driver = durable_driver,
+                    label = "outputs template",
+                    epoch_directory = epoch_directory,
+                    checkpoint_directory = next_checkpoint_directory,
+                    previous_outputs_frontier = outputs_frontier,
+                    anomaly_handler = function(kind, message)
+                        received[#received + 1] = kind .. " " .. message
+                    end,
+                })
+            end
+            do
+                local player <close> = new_player()
+                player.event_handler.epoch_sealed(player, 0)
+            end
+            -- The sealed epoch directory reopens with the same outputs frontier, or none
+            local reopened <close> = new_player()
+            assert(reopened.final_state_hash == template_hash, "the sealed epoch did not reopen")
+            assert((reopened.outputs_frontier ~= nil) == given, "reopening gained or lost the outputs frontier")
+        end
+        assert(#received == 0, "a player from the template reported " .. table.concat(received, ", "))
+        local _, next_outputs_frontier = prt.load_epoch_checkpoint(next_checkpoint_directory)
+        assert((next_outputs_frontier ~= nil) == given, "the next checkpoint gained or lost the outputs frontier")
+        remove_checkpoint(checkpoint_directory)
+        remove_checkpoint(next_checkpoint_directory)
     end
 end
 

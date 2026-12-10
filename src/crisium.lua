@@ -73,6 +73,12 @@ where options are:
     the stored machine of the application's template, from which crisium stores the
     checkpoint of epoch 0 when it is missing.
 
+  --outputs-frontier=<file>
+    the outputs frontier of the outputs the template already commits to, stored as JSON, as
+    cartesi-machine stores it. its root must be the template's outputs Merkle root. without
+    it, crisium does not check the outputs Merkle root of an application whose template
+    commits to outputs. crisium reads it only when it stores the checkpoint of epoch 0.
+
   --dave=<directory>
     a Dave checkout whose contracts are built, with the ABIs crisium reads. by default,
     crisium reads them from the directory in CRISIUM_DAVE_PATH, which the crisium command
@@ -247,6 +253,13 @@ local options = {
             cmdline.template = value
         end,
         "dir",
+    },
+    {
+        "--outputs-frontier=",
+        function(_, _, value)
+            cmdline.outputs_frontier = value
+        end,
+        "file",
     },
     {
         "--dave=",
@@ -570,7 +583,8 @@ if first_epoch == 0 and not new_replacement_player and not fs.exists(cmdline.che
         cmdline.template,
         geometry,
         cmdline.checkpoints .. "/epoch-0",
-        cartesi.fromhex(template_hash)
+        cartesi.fromhex(template_hash),
+        cmdline.outputs_frontier
     )
 end
 
@@ -688,6 +702,13 @@ local function open_epochs()
         local dapp, outputs_frontier, manifest = prt.load_epoch_checkpoint(checkpoint_directory)
         if next_epoch == 0 then
             assert(manifest.final_state_hash:lower() == template_hash, "epoch 0's checkpoint is not the template")
+        end
+        -- A checkpoint has an outputs frontier only if epoch 0's has one, so the first one tells for all
+        if next_epoch == first_epoch and not outputs_frontier then
+            io.stderr:write(
+                "crisium does not check the outputs Merkle root, because the template commits to outputs and the",
+                " checkpoint of epoch 0 was stored without --outputs-frontier.\n"
+            )
         end
         local input_directory = get_input_directory(next_epoch)
         if not fs.exists(input_directory) then
