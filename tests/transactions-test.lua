@@ -107,7 +107,24 @@ do
     assert(rpc("eth_getTransactionReceipt", { first.candidate.hash }) == json.null)
     assert(manager:idle() and manager:nonce() == 1)
 end
-print("PRT transactions: gas surge, same-nonce replacement, and journal reload passed.")
+-- A transaction of an epoch is final at a block only once that block consumed its nonce. Until then a
+-- reorganization back to the block can make it pending again.
+do
+    local manager = fresh()
+    -- The node's fees outlive a revert, so the transaction starts from a block with a known base fee
+    mine(1, 1000000000)
+    local before = chain:head()
+    local published = submit(manager, intent())
+    assert(published.published)
+    assert(manager:has_unfinal_candidate("1", before), "a pending transaction of the epoch was final")
+    mine()
+    successful(manager, "work", published.candidate.hash)
+    local mined = chain:head()
+    assert(manager:has_unfinal_candidate("1", before), "a transaction mined after the block was final at it")
+    assert(not manager:has_unfinal_candidate("1", mined), "a transaction mined by the block was not final")
+    assert(not manager:has_unfinal_candidate("2", before), "another epoch's transaction counted for the epoch")
+end
+print("PRT transactions: gas surge, same-nonce replacement, journal reload, and nonce finality passed.")
 
 -- Fee ceilings retain nonce ownership and keep observation available. If fees
 -- fall again, publication can resume at the retained nonce.

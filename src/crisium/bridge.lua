@@ -952,12 +952,15 @@ function methods:tick()
     end
     local jobs = self:jobs(snapshot)
     -- A settled epoch with no jobs left, including the signer's bond recoveries, is finished once its
-    -- settlement is irreversible and none of its transactions is pending. Another submitter's bond can remain.
-    if #jobs == 0 and settled_irreversibly(snapshot) then
-        local candidate = self.transactions:pending()
-        if not (candidate and candidate.context and candidate.context.epoch == tostring(self.epoch)) then
-            self.finished = true
-        end
+    -- settlement is irreversible and so is every nonce that holds one of its transactions. Otherwise a
+    -- reorganization could make one of them pending again, with no bridge left to answer for it. Another
+    -- submitter's bond can remain.
+    if
+        #jobs == 0
+        and settled_irreversibly(snapshot)
+        and not self.transactions:has_unfinal_candidate(tostring(self.epoch), snapshot.irreversible)
+    then
+        self.finished = true
     end
     table.sort(jobs, job_less)
     local due, preferred, obsolete = {}, nil, false

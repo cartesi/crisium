@@ -99,6 +99,24 @@ function methods:idle()
     return not self:pending()
 end
 
+-- Whether a nonce the account had not consumed at block holds a candidate of the epoch. A reorganization back to
+-- block can make that candidate pending again.
+function methods:has_unfinal_candidate(epoch, block)
+    local state = self.state
+    if not state.first_nonce then
+        return false
+    end
+    local first_index = math.max(1, self:nonce(string.format("0x%x", block)) - state.first_nonce + 1)
+    for index = first_index, #state.records do
+        for _, candidate in ipairs(state.records[index].candidates) do
+            if candidate.context and candidate.context.epoch == epoch then
+                return true
+            end
+        end
+    end
+    return false
+end
+
 -- Query every candidate for this job: a replaced transaction can still win.
 -- Both successful and reverted receipts suppress resending until observation
 -- catches up. Neither receipt marks the job complete.
