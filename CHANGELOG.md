@@ -23,6 +23,7 @@ the crisium of machine-emulator v0.23.0.
 - Added the `--help` option
 - Added the `--version` and `--version-json` options
 - Added the `--backlog-blocks` option
+- Added the `--machine-cache-capacity` option
 - Added the `falling_behind_dispute` anomaly, reported when a commitment or a move takes longer than the budget of
   Dave's clocks
 

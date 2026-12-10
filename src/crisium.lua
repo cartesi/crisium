@@ -127,6 +127,11 @@ where options are:
     report falling_behind_inputs when crisium received an input <number> or more blocks ago and
     has not yet run it (default: 64).
 
+  --machine-cache-capacity=<number>
+    the number of machines the player keeps at input boundaries in each epoch, from the
+    nearest of which it replays to a disputed input (default: 32). an epoch that crisium
+    resumes keeps the capacity it started with.
+
   --anomaly-handler=<module>
     call the function the Lua module <module> returns with each anomaly's kind and
     message, instead of printing each anomaly to stderr. the function runs inside crisium's
@@ -165,6 +170,7 @@ local cmdline = {
     mode = "sentinel",
     warning_blocks = 10,
     backlog_blocks = 64,
+    machine_cache_capacity = 32,
     keep_epochs = 1,
     first_epoch = 0,
     input_policy = "finalized",
@@ -305,6 +311,15 @@ local options = {
             local number = math.tointeger(tonumber(value))
             assert(number and number >= 0, "invalid number of backlog blocks")
             cmdline.backlog_blocks = number
+        end,
+        "number",
+    },
+    {
+        "--machine-cache-capacity=",
+        function(_, _, value)
+            local number = math.tointeger(tonumber(value))
+            assert(number and number > 0, "invalid machine cache capacity")
+            cmdline.machine_cache_capacity = number
         end,
         "number",
     },
@@ -611,6 +626,7 @@ local function new_player(dapp, outputs_frontier, epoch_directory, checkpoint_di
         label = label,
         previous_outputs_frontier = outputs_frontier,
         anomaly_handler = anomaly_handler,
+        machine_cache_capacity = cmdline.machine_cache_capacity,
     }
     local player
     if new_replacement_player then
