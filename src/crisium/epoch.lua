@@ -40,9 +40,18 @@ function methods:poll()
     if not logs then
         return nil
     end
-    assert(#logs >= #self.applied, "epoch log history was truncated")
-    for i, applied in ipairs(self.applied) do
-        assert(applied == log_history.key(logs[i]), "epoch history changed, so restart from a matching checkpoint")
+    for i = 1, math.min(#logs, #self.applied) do
+        assert(
+            self.applied[i] == log_history.key(logs[i]),
+            "epoch history changed, so restart from a matching checkpoint"
+        )
+    end
+    -- A numeric input policy moves the head back when the tip moves back. Logs applied past the head are then
+    -- checked again once the head reaches them, and the observation tells nothing new. One missing at or below
+    -- the head was reorganized away.
+    if #logs < #self.applied then
+        assert(head < self.applied_blocks[#logs + 1], "epoch log history was truncated")
+        return nil
     end
     for i = #self.applied + 1, #logs do
         local log = logs[i]
@@ -120,6 +129,7 @@ function methods:poll()
             })
         end
         self.applied[i] = log_history.key(log)
+        self.applied_blocks[i] = eth.small(log.blockNumber)
     end
     return self.dispute
 end
@@ -201,6 +211,7 @@ function M.new(args)
         input_delivery_blocks = {},
         backlog_blocks = backlog_blocks,
         applied = {},
+        applied_blocks = {},
         history = log_history.new(args.chain),
     }, listener_meta)
 end

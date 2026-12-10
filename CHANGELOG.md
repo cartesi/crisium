@@ -47,6 +47,7 @@ the crisium of machine-emulator v0.23.0.
 ### Fixed
 - Fixed a settled epoch being retired while one of its transactions could still be reopened by a reorganization,
   where it would block the moves of the live epochs
+- Fixed crisium stopping when the tip moves back under a numeric `--input-policy` past an input it already delivered
 
 [Unreleased]: https://github.com/cartesi/crisium/compare/v0.1.0...HEAD
 [0.1.0]: https://github.com/cartesi/crisium/releases/tag/v0.1.0
