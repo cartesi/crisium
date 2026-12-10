@@ -929,6 +929,33 @@ do
     end
     assert(not pcall(session.poll, session), "changed stable seal was accepted")
 end
+-- A numeric input policy moves the head back when the tip moves back. Inputs already applied past the head
+-- are checked again once the head reaches them, while one missing at or below the head is a changed history.
+do
+    local session, calls, append, input_event = accumulating(1)
+    append("inputbox", 0, input_event(3))
+    session:poll()
+    local later = append("inputbox", 0, input_event(4))
+    session.chain.tip = 5
+    session:poll()
+    assert(#calls == 2, "the second input was not delivered")
+    session.chain.tip = 4
+    assert(not session:poll() and #calls == 2, "a head behind an applied input changed the epoch")
+    session.chain.tip = 5
+    assert(not session:poll() and #calls == 2, "an input was delivered again")
+    local logs = session.chain.logs
+    function session.chain.logs(...)
+        local result = {}
+        for _, item in ipairs(logs(...)) do
+            if item ~= later then
+                result[#result + 1] = item
+            end
+        end
+        return result
+    end
+    session.history:reset()
+    assert(not pcall(session.poll, session), "an applied input missing below the head was accepted")
+end
 -- The backlog counts the blocks since the listener delivered the oldest pending input, not since its log, and
 -- reaching --backlog-blocks (64 by default) is reported once each time it starts.
 do
