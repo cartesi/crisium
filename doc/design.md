@@ -133,9 +133,14 @@ A checkpoint is the machine the next epoch starts from. Each
 outputs frontier in the format of the `cartesi-machine` `outputs_frontier`
 option), and `epoch.json` (the format version, the initial and final machine
 hashes, the outputs Merkle root and count, the input count, and the period geometry).
-The outputs frontier lets the next epoch continue the output history. An epoch
-without outputs leaves it unchanged, and the template's checkpoint holds an
-empty one.
+The outputs frontier lets the next epoch continue the output history and check
+the outputs Merkle root the machine writes. An epoch without outputs leaves it
+unchanged. The template's checkpoint holds the frontier given with
+`--outputs-frontier`, whose root must be the template's outputs Merkle root, or
+an empty one for a template that commits to no outputs. A template that commits
+to outputs without `--outputs-frontier` gets a checkpoint with neither the
+frontier nor the output count. No later checkpoint has them either, so crisium
+checks no outputs Merkle root, and says so when it starts.
 
 A checkpoint is written under `<directory>.tmp` and renamed into place, so it is
 either complete or absent. The honest player runs on the durable driver with the
