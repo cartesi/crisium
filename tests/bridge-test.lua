@@ -359,6 +359,7 @@ do
     fails({ "positional" }, "unrecognized option positional")
     fails({ "--warning-blocks=-1" }, "invalid number of warning blocks")
     fails({ "--backlog-blocks=-1" }, "invalid number of backlog blocks")
+    fails({ "--machine-cache-capacity=0" }, "invalid machine cache capacity")
     fails({ "--keep-epochs=1.5" }, "invalid number of kept epochs")
     fails({ "--first-epoch=bad" }, "invalid first epoch")
     fails({ "--bump-blocks=bad" }, "invalid fee bump interval")
@@ -397,6 +398,7 @@ do
         "--max-priority-fee=10000000000000000000",
         "--warning-blocks=0",
         "--backlog-blocks=0",
+        "--machine-cache-capacity=8",
         "--anomaly-handler=missing-handler",
     }, "missing --rpc")
     fails({ "--rpc=http://localhost?key=value", "--mode=validator" }, "missing --application")
