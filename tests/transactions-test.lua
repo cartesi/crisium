@@ -124,7 +124,34 @@ do
     assert(not manager:has_unfinal_candidate("1", mined), "a transaction mined by the block was not final")
     assert(not manager:has_unfinal_candidate("2", before), "another epoch's transaction counted for the epoch")
 end
-print("PRT transactions: gas surge, same-nonce replacement, journal reload, and nonce finality passed.")
+-- A block that arrives while a transaction is signed does not discard it, as long as the job's window still
+-- holds the block after the new tip. A window that closed meanwhile does.
+for _, closes in ipairs({ false, true }) do
+    local manager = fresh()
+    local job = intent()
+    if closes then
+        job.last = chain:head() + 2
+    end
+    local sign = signer.sign
+    function signer:sign(candidate)
+        mine()
+        return sign(self, candidate)
+    end
+    local result = submit(manager, job)
+    signer.sign = sign
+    if closes then
+        assert(result.waiting and not result.published, "a transaction whose window closed was published")
+        assert(manager:idle() and not io.open(manager.path, "r"), "a discarded transaction was stored")
+    else
+        assert(result.published, "a block during signing discarded the transaction")
+        mine()
+        successful(manager, "work", result.candidate.hash)
+    end
+end
+print(
+    "PRT transactions: gas surge, same-nonce replacement, journal reload, nonce finality, and signing across a"
+        .. " block passed."
+)
 
 -- Fee ceilings retain nonce ownership and keep observation available. If fees
 -- fall again, publication can resume at the retained nonce.
@@ -375,20 +402,6 @@ for _, key in ipairs({ "work", "other" }) do
     successful(manager, key, resumed.candidate.hash)
 end
 
--- A live tip change while the keystore signs invalidates the attempt. Nothing
--- may be published based on the earlier eligibility/deadline calculation.
-do
-    local manager = fresh()
-    local sign = signer.sign
-    function signer:sign(transaction)
-        local raw, hash = sign(self, transaction)
-        mine()
-        return raw, hash
-    end
-    assert(not submit(manager, intent()).published)
-    signer.sign = nil
-    assert(manager:idle() and not io.open(manager.path, "r"))
-end
 -- All nonce consumers enforce exclusive ownership, including idle queries.
 -- Otherwise an external transaction could make a pending journal appear done.
 do
