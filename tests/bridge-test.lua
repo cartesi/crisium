@@ -1026,15 +1026,20 @@ do
     assert(not pcall(session.poll, session) and #calls == 0, "missing input was accepted")
 end
 -- A settled epoch waits for the signer's own bond recovery, but not another submitter's. It finishes
--- only once the settling seal is irreversible and no transaction of the epoch is pending.
+-- only once the settling seal is irreversible and so is every nonce that holds a transaction of the epoch.
 for _, submitter in ipairs({ "alice", "bob" }) do
-    local pending
+    local unfinal = false
     local retiring = bridge.new({
         geometry = geometry,
         budgets = budgets,
         transactions = {
-            pending = function()
-                return pending
+            pending = function() end,
+            has_unfinal_candidate = function(_, epoch_number, block)
+                assert(
+                    epoch_number == "2" and block == 5,
+                    "the epoch's nonces were not checked at the irreversible head"
+                )
+                return unfinal
             end,
             -- A mined recovery still needs its event to reach the observation head.
             receipt = function()
@@ -1101,10 +1106,11 @@ for _, submitter in ipairs({ "alice", "bob" }) do
     assert(#retiring:jobs(view) == 0, "a recovered or another submitter's bond left a job")
     retiring:tick()
     assert(not retiring.finished, "a settlement that is not yet irreversible finished the epoch")
-    view.irreversible, pending = 5, { context = { epoch = "2" } }
+    -- A transaction of the epoch mined above the irreversible head, or still pending
+    view.irreversible, unfinal = 5, true
     retiring:tick()
-    assert(not retiring.finished, "an epoch with a pending transaction finished")
-    pending = nil
+    assert(not retiring.finished, "an epoch with a transaction a reorganization can reopen finished")
+    unfinal = false
     retiring:tick()
     assert(retiring.finished, "an irreversible settlement did not finish the epoch")
 end
