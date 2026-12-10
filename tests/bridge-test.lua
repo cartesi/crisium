@@ -350,6 +350,7 @@ do
     fails({ "--rpc=" }, "missing value for option --rpc")
     fails({ "positional" }, "unrecognized option positional")
     fails({ "--warning-blocks=-1" }, "invalid number of warning blocks")
+    fails({ "--backlog-blocks=-1" }, "invalid number of backlog blocks")
     fails({ "--keep-epochs=1.5" }, "invalid number of kept epochs")
     fails({ "--first-epoch=bad" }, "invalid first epoch")
     fails({ "--bump-blocks=bad" }, "invalid fee bump interval")
@@ -387,6 +388,7 @@ do
         "--min-priority-fee=1000000000000000000",
         "--max-priority-fee=10000000000000000000",
         "--warning-blocks=0",
+        "--backlog-blocks=0",
         "--anomaly-handler=missing-handler",
     }, "missing --rpc")
     fails({ "--rpc=http://localhost?key=value", "--mode=validator" }, "missing --application")
@@ -914,6 +916,53 @@ do
         return false
     end
     assert(not pcall(session.poll, session), "changed stable seal was accepted")
+end
+-- The backlog counts the blocks since the listener delivered the oldest pending input, not since its log, and
+-- reaching --backlog-blocks (64 by default) is reported once each time it starts.
+do
+    local session, calls, append, input_event = accumulating()
+    local player, ran, reports = session.player, 0, {}
+    function player.get_pending_input_count()
+        return #calls - ran
+    end
+    function player.report_anomaly(_, kind, fmt, ...)
+        reports[#reports + 1] = { kind = kind, message = string.format(fmt, ...) }
+    end
+    append("inputbox", 0, input_event(3))
+    session.chain.tip = 50
+    session:poll()
+    session:check_backlog(113)
+    assert(#reports == 0, "an input delivered 63 blocks ago was reported")
+    ran = 1
+    session:check_backlog(200)
+    assert(#reports == 0, "a backlog was reported with no input pending")
+    append("inputbox", 0, input_event(4))
+    session:poll()
+    append("inputbox", 0, input_event(5))
+    session:poll()
+    session:check_backlog(114)
+    assert(#reports == 0, "the backlog was measured from a newer input")
+    session:check_backlog(115)
+    session:check_backlog(116)
+    assert(
+        #reports == 1
+            and reports[1].kind == "falling_behind_inputs"
+            and reports[1].message == "at epoch 2, input 1: 2 inputs pending, the oldest delivered 64 blocks ago",
+        "the backlog was not reported once"
+    )
+    ran = 2
+    session:check_backlog(116)
+    assert(#reports == 1, "a backlog was reported again before the player caught up")
+    ran = 3
+    session:check_backlog(117)
+    append("inputbox", 0, input_event(6))
+    session:poll()
+    session:check_backlog(117)
+    assert(
+        #reports == 2
+            and reports[2].message == "at epoch 2, input 3: 1 inputs pending, the oldest delivered 64 blocks ago",
+        "a new backlog was not reported"
+    )
 end
 -- A relaunched listener delivers every input again, from the files the one before it wrote, and stops
 -- when the chain no longer holds what a file holds.

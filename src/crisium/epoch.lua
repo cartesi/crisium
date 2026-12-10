@@ -18,7 +18,7 @@ function methods:poll()
         assert(self.chain:is_canonical(self.seal_block, self.seal_hash), "stable epoch seal was reorganized")
         return self.dispute
     end
-    local head, hash, _, _, parent_hash = self.chain:head(self.input_policy)
+    local head, hash, tip, _, parent_hash = self.chain:head(self.input_policy)
     -- Logs come from the history, which fetches only the blocks it has not seen. A rejected
     -- observation resets it, so the next one fetches everything again.
     local history = self.history
@@ -61,6 +61,7 @@ function methods:poll()
                 local player = self.player
                 player.event_handler.input_added(player, epoch_input_offset, path)
                 self.input_paths[#self.input_paths + 1] = path
+                self.input_delivery_blocks[#self.input_paths] = tip
                 io.stderr:write("Epoch ", self.epoch, ": processed confirmed InputAdded ", index, ".\n")
             end
         elseif
@@ -117,6 +118,31 @@ function methods:poll()
     return self.dispute
 end
 
+-- Called at each new block, with its number. The player runs inputs in the order the listener delivered them, so
+-- the oldest pending input is the first of the last ones delivered. Once it was delivered at least backlog_blocks
+-- before the tip, the player is not keeping up with its inputs. It is reported once each time it starts.
+function methods:check_backlog(tip)
+    local player = self.player
+    local pending_input_count = player:get_pending_input_count()
+    local behind = false
+    if pending_input_count > 0 then
+        local oldest_epoch_input_offset = #self.input_paths - pending_input_count
+        local waited_blocks = tip - self.input_delivery_blocks[oldest_epoch_input_offset + 1]
+        behind = waited_blocks >= self.backlog_blocks
+        if behind and not self.falling_behind_inputs then
+            player:report_anomaly(
+                "falling_behind_inputs",
+                "at epoch %d, input %d: %d inputs pending, the oldest delivered %d blocks ago",
+                self.epoch,
+                oldest_epoch_input_offset,
+                pending_input_count,
+                waited_blocks
+            )
+        end
+    end
+    self.falling_behind_inputs = behind
+end
+
 function M.new(args)
     assert(args.chain and args.abi and args.app and args.input_box and args.consensus)
     assert(args.player and args.label and args.initial_hash)
@@ -125,6 +151,8 @@ function M.new(args)
     assert(args.input_directory, "missing input directory")
     local input_policy = rpc_client.policy(args.input_policy or "finalized")
     local dispute_policy = rpc_client.policy(args.dispute_policy or 4)
+    local backlog_blocks = args.backlog_blocks or 64
+    assert(math.type(backlog_blocks) == "integer" and backlog_blocks >= 0, "invalid backlog blocks")
     return setmetatable({
         chain = args.chain,
         transactions = args.transactions,
@@ -155,6 +183,9 @@ function M.new(args)
         -- The epoch's input files, one per input, named by its offset in the epoch
         input_directory = args.input_directory,
         input_paths = {},
+        -- The tip at which the listener delivered each input, by its offset in the epoch
+        input_delivery_blocks = {},
+        backlog_blocks = backlog_blocks,
         applied = {},
         history = log_history.new(args.chain),
     }, { __index = methods })

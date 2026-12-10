@@ -22,6 +22,7 @@ the crisium of machine-emulator v0.23.0.
 - Added the `--min-priority-fee` option
 - Added the `--help` option
 - Added the `--version` and `--version-json` options
+- Added the `--backlog-blocks` option
 
 ### Changed
 - Changed `--dave` to be optional when the ABIs of Dave's contracts are installed
@@ -29,6 +30,11 @@ the crisium of machine-emulator v0.23.0.
 - Renamed the adversaries to the modules `crisium.adversary.*`
 - Renamed `prt-supervise.sh` to `crisium-avert.sh`
 - Changed the format of epoch directories, so crisium refuses the ones that earlier versions wrote
+- Renamed `falling_behind` to `falling_behind_inputs`
+- Changed `falling_behind_inputs` to report an input still pending `--backlog-blocks` blocks after it was delivered,
+  instead of more pending inputs than the machine cache's gap
+- Changed the `falling_behind_inputs` message to name the epoch and how many blocks ago the oldest pending input was
+  delivered
 
 ### Removed
 - Removed the `--kind` option, which `--player` replaces
