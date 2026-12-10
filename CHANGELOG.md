@@ -23,6 +23,8 @@ the crisium of machine-emulator v0.23.0.
 - Added the `--help` option
 - Added the `--version` and `--version-json` options
 - Added the `--backlog-blocks` option
+- Added the `falling_behind_dispute` anomaly, reported when a commitment or a move takes longer than the budget of
+  Dave's clocks
 
 ### Changed
 - Changed `--dave` to be optional when the ABIs of Dave's contracts are installed
@@ -35,6 +37,9 @@ the crisium of machine-emulator v0.23.0.
   instead of more pending inputs than the machine cache's gap
 - Changed the `falling_behind_inputs` message to name the epoch and how many blocks ago the oldest pending input was
   delivered
+- Changed long computations to pause about every five seconds, so a long run in one epoch no longer stops crisium
+  from observing the chain and advancing the other epochs' disputes
+- Changed the mcycle claim forests to store one hash per 2^8 periods instead of 2^4
 
 ### Removed
 - Removed the `--kind` option, which `--player` replaces

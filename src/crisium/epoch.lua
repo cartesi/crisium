@@ -9,6 +9,11 @@ local bridge = require("crisium.bridge")
 local log_history = require("crisium.log-history")
 local M = {}
 local methods = {}
+-- The listener owns its player, so closing the listener closes the player.
+local listener_meta = { __index = methods }
+function listener_meta.__close(self)
+    local _ <close> = self.player
+end
 
 -- The consensus seals at most this many pending inputs per epoch.
 local MAX_INPUTS_PER_EPOCH = 1 << cartesi.ROLLUP_LOG2_MAX_ADVANCE_STATES_PER_EPOCH
@@ -101,6 +106,7 @@ function methods:poll()
                 label = self.label,
                 cleanup = self.cleanup,
                 geometry = self.geometry,
+                budgets = self.budgets,
                 input_paths = self.input_paths,
                 claim_staging_period = self.claim_staging_period,
                 observation_policy = self.dispute_policy,
@@ -143,11 +149,18 @@ function methods:check_backlog(tip)
     self.falling_behind_inputs = behind
 end
 
+-- One step of the player's work without a deadline, and whether more remains.
+function methods:idle()
+    local player = self.player
+    return player.event_handler.idle(player)
+end
+
 function M.new(args)
     assert(args.chain and args.abi and args.app and args.input_box and args.consensus)
     assert(args.player and args.label and args.initial_hash)
     assert(args.signer or args.sentinel, "a listener that is not a sentinel needs a signer")
     assert(args.geometry, "missing factory geometry")
+    assert(args.budgets, "missing factory budgets")
     assert(args.input_directory, "missing input directory")
     local input_policy = rpc_client.policy(args.input_policy or "finalized")
     local dispute_policy = rpc_client.policy(args.dispute_policy or 4)
@@ -166,6 +179,7 @@ function M.new(args)
         initial_hash = args.initial_hash,
         previous_outputs_merkle_root = args.previous_outputs_merkle_root,
         geometry = args.geometry,
+        budgets = args.budgets,
         player = args.player,
         signer = args.signer,
         sentinel = args.sentinel,
@@ -188,7 +202,7 @@ function M.new(args)
         backlog_blocks = backlog_blocks,
         applied = {},
         history = log_history.new(args.chain),
-    }, { __index = methods })
+    }, listener_meta)
 end
 
 return M

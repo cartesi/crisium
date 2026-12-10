@@ -80,7 +80,18 @@ account.
 
 The process follows every epoch from its first one. For each epoch, an epoch
 listener delivers the inputs and the seal to a player, and then a dispute bridge
-answers the epoch's tournament. The bridge calls the player's handlers directly.
+answers the epoch's tournament.
+
+The epochs take turns in one thread. Each epoch works in a coroutine of its own,
+either a pass over the tip (the listener polls, and the bridge ticks once the
+epoch is sealed) or a step of the player's work without a deadline. A long
+computation pauses about every five seconds, and the process gives the other
+epochs their turn and reads the tip before resuming it. A paused computation is
+always resumed, and nothing else calls into its player in the meantime. The
+bridge runs each call to a player in a coroutine of its own, so it sees each
+pause, and reports `falling_behind_dispute` once the computation has run past
+the budget Dave's clocks grant it. A new block starts a pass for every epoch,
+and the status file is written once every epoch has passed the same block.
 
 The honest player stores each epoch in `epoch-N` of its state directory, which
 holds the epoch machine and its snapshot, the machine cache, the claim forests,
@@ -436,6 +447,7 @@ error, and continues.
 | `staging_proof_failed` | The winning state's outputs Merkle root validity proof failed local validation. Reports the epoch, tournament and failure before the existing terminal stop |
 | `transition_verification_mismatch` | Native verification and Solidity simulation at the canonical observed block disagree on acceptance of a leaf proof. Reports the epoch, tournament, block, both decisions, expected state and native result before the existing assertion stops execution. RPC failures and rejected observations are not classified as disagreements |
 | `falling_behind_inputs` | The oldest input the player has not yet run was delivered to it at least `--backlog-blocks` blocks before the tip. Reports the epoch, the input offset within the epoch, the number of pending inputs and how many blocks ago the oldest was delivered, once each time the player falls behind. A relaunch delivers the inputs again, so the replay that follows counts from the relaunch |
+| `falling_behind_dispute` | A call from the bridge to the player has run for at least the tournament's budget, in blocks, since the tip at which it started. Building a commitment has the commitment budget, and computing a move the response budget, both read from the tournament factory. Reports the epoch, the call, the blocks it has run and the budget, once per call |
 | `unjoined_claim` | A tournament's joining window closed without the player's commitment |
 | `conflicting_claim` | An observed `CommitmentJoined` differs from the locally computed commitment. Validators and sentinels report the tournament and both commitments, even if the local claim can no longer join. Reported once per join log per process; a replacement log after a reorg or a restart can report again |
 | `sentry_claim_mismatch` | A registered sentry's `SentryClaim` for this consensus and epoch differs from the locally computed final machine state. Validators and sentinels report the epoch, sentry address, and both hashes once per claim log per process, even if the local claim did not join. A replacement log after a reorg or a restart can report again |

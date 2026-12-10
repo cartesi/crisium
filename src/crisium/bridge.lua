@@ -300,6 +300,42 @@ function methods:observe()
     }
 end
 
+-- Calls the player's handler name in a coroutine of its own and returns what it returns. Each time the player
+-- pauses, the bridge yields in turn, when it runs in a coroutine, and crisium's loop resumes it with the tip. Once
+-- the tip is budget blocks past since_tip, the tip at which the interaction started, it reports
+-- falling_behind_dispute. Between resumes the bridge only reports: it never calls the player, and it always
+-- resumes it, so no computation is left half done. An error raised here must end crisium, since a caller that
+-- caught it and went on would leave the player in the middle of a computation.
+local function interact(self, since_tip, budget, name, ...)
+    local player = self.player
+    local computation = coroutine.create(player.event_handler[name])
+    local results = table.pack(assert(coroutine.resume(computation, player, ...)))
+    local reported = false
+    while coroutine.status(computation) == "suspended" do
+        if coroutine.isyieldable() then
+            local tip = coroutine.yield()
+            if not reported and tip - since_tip >= budget then
+                reported = true
+                player:report_anomaly(
+                    "falling_behind_dispute",
+                    "at epoch %s: %s has run for %d blocks, past its budget of %d",
+                    tostring(self.epoch),
+                    name,
+                    tip - since_tip,
+                    budget
+                )
+            end
+        end
+        results = table.pack(assert(coroutine.resume(computation)))
+    end
+    return table.unpack(results, 2, results.n)
+end
+
+-- The blocks Dave's clocks grant a move in the tournament of context
+local function response_budget(self, context)
+    return self.budgets[eth.small(context.descriptor.level)].response
+end
+
 -- A handler answers with a payload, "nothing" when it has no payload to give, or "done" when its
 -- player leaves the game. The bridge then stops all of its jobs.
 local function payload(self, response)
@@ -313,7 +349,7 @@ local function payload(self, response)
     return response
 end
 
-local function build_claim(self, context)
+local function build_claim(self, context, tip)
     local geometry = self.geometry
     local descriptor, response = context.descriptor
     local height = eth.small(descriptor.height)
@@ -334,7 +370,7 @@ local function build_claim(self, context)
             "root does not match the factory geometry"
         )
         if not claim then
-            response = payload(self, self.player.event_handler.commit_mcycle_claim(self.player))
+            response = payload(self, interact(self, tip, self.budgets[0].commitment, "commit_mcycle_claim"))
             if not response then
                 return nil, false
             end
@@ -349,7 +385,8 @@ local function build_claim(self, context)
         local input, period, offset = coordinates(descriptor.baseCycle, geometry)
         assert(offset == 0, "child starts inside a period")
         if not claim then
-            response = payload(self, self.player.event_handler.commit_uarch_claim(self.player, input, period))
+            response =
+                payload(self, interact(self, tip, self.budgets[1].commitment, "commit_uarch_claim", input, period))
             if not response then
                 return nil, false
             end
@@ -391,11 +428,11 @@ end
 
 -- A staged result must agree with both the computed final state and the outputs Merkle root that machine
 -- holds. Missing local data leaves the comparison unknown, which cannot authorize acceptance.
-local function check_staged_result(self, staged, claim)
+local function check_staged_result(self, staged, claim, tip)
     if not staged or not claim then
         return nil
     end
-    local response = payload(self, self.player.event_handler.prove_outputs_merkle_root(self.player))
+    local response = payload(self, interact(self, tip, self.budgets[0].response, "prove_outputs_merkle_root"))
     local outputs_merkle_root = response and cartesi.tohex(response.tx_buffer_data)
     local outputs_match = outputs_merkle_root and staged.stagedPostEpochOutputsMerkleRoot == outputs_merkle_root
     local matches = staged.stagedPostEpochMachineStateHash == claim.final_state and outputs_match
@@ -431,7 +468,7 @@ function methods:update_claims(snapshot)
                 -- deciding whether the player holds its child claim.
                 computed = true
             else
-                local claim, built = build_claim(self, context)
+                local claim, built = build_claim(self, context, snapshot.tip)
                 local deadline = joining_deadline(context.descriptor)
                 -- The head must include the last eligible join block before an absent join is conclusive.
                 -- Scheduling still uses the live tip, which can already be past the joining window.
@@ -494,7 +531,7 @@ function methods:update_claims(snapshot)
         end
     end
     -- This evidence belongs to this observation, not to a binding or a previously staged result.
-    snapshot.staged_result_matches = check_staged_result(self, snapshot.staged, root_claim)
+    snapshot.staged_result_matches = check_staged_result(self, snapshot.staged, root_claim, snapshot.tip)
     return computed
 end
 
@@ -630,9 +667,9 @@ end
 local try_validate_state_transition_response = util.protect(prt.validate_state_transition_response)
 local try_validity_proof = util.protect(validity_proof)
 
-function methods:prepare(job)
+function methods:prepare(job, tip)
     local context, event = job.context, job.event
-    local player, kind = self.player, job.kind
+    local kind = job.kind
     local id, address, args, value = { event.one, event.two }, context.address, {}, nil
     local claim = self.claims and self.claims[address]
     local proof_check
@@ -642,8 +679,11 @@ function methods:prepare(job)
     elseif kind == "advanceMatch" then
         local response = payload(
             self,
-            player.event_handler.reveal_bisection(
-                player,
+            interact(
+                self,
+                tip,
+                response_budget(self, context),
+                "reveal_bisection",
                 cartesi.fromhex(job.root),
                 event.segmentStartPosition and eth.small(event.segmentStartPosition) or 0,
                 event.currentHeight and eth.small(event.currentHeight) or eth.small(context.descriptor.height),
@@ -663,8 +703,11 @@ function methods:prepare(job)
     elseif kind == "sealLeafMatch" or kind == "sealInnerMatchAndCreateInnerTournament" then
         local response = payload(
             self,
-            player.event_handler.seal_divergence(
-                player,
+            interact(
+                self,
+                tip,
+                response_budget(self, context),
+                "seal_divergence",
                 cartesi.fromhex(job.root),
                 event.segmentStartPosition and eth.small(event.segmentStartPosition) or 0,
                 cartesi.fromhex(event.leftNode or event.leftOfTwo)
@@ -685,7 +728,8 @@ function methods:prepare(job)
         local cycle = context.descriptor.baseCycle
             + (event.divergencePosition << eth.small(context.descriptor.log2Stride))
         local input, period, offset = coordinates(cycle, self.geometry)
-        local response = payload(self, player.event_handler.prove_state_transition(player, input, period, offset))
+        local budget = response_budget(self, context)
+        local response = payload(self, interact(self, tip, budget, "prove_state_transition", input, period, offset))
         if not response then
             return nil
         end
@@ -705,7 +749,8 @@ function methods:prepare(job)
         proof_check = { valid = obtained == expected, obtained = tostring(obtained or err), expected = expected }
         args = { id, claim.children[1], claim.children[2], proof }
     elseif kind == "winMatchByTimeout" then
-        local response = payload(self, player.event_handler.win_match_by_timeout(player, cartesi.fromhex(job.root)))
+        local budget = response_budget(self, context)
+        local response = payload(self, interact(self, tip, budget, "win_match_by_timeout", cartesi.fromhex(job.root)))
         if not response then
             return nil
         end
@@ -720,7 +765,7 @@ function methods:prepare(job)
     elseif kind == "acceptStagedTournamentResult" then
         address, args = self.consensus, { self.epoch }
     elseif kind == "stageTournamentResult" then
-        local response = payload(self, player.event_handler.prove_outputs_merkle_root(player))
+        local response = payload(self, interact(self, tip, self.budgets[0].response, "prove_outputs_merkle_root"))
         if not response then
             return nil
         end
@@ -782,7 +827,7 @@ end
 -- A nil result means the observation or job changed: the scheduler must
 -- start over. Otherwise return the transaction outcome and next retry block.
 function methods:attempt(job, snapshot)
-    local transaction = self.prepared[job.key] or self:prepare(job)
+    local transaction = self.prepared[job.key] or self:prepare(job, snapshot.tip)
     self.prepared[job.key] = transaction
     if not transaction then
         return snapshot, { waiting = true }, snapshot.tip + 1
@@ -1088,9 +1133,8 @@ function methods:watch()
     return snapshot, false, next_block
 end
 
--- Reads the claim geometry from the tournament factory. Level 0 is the mcycle claim, whose stride
--- is one period of uarch cycles, and level 1 the uarch claim, whose stride is one uarch cycle.
-function M.read_geometry(chain, abi, factory)
+-- The tournament parameters of the factory's two levels, with durations in blocks.
+local function read_levels(chain, abi, factory)
     local function view(name, arguments, types)
         return evmu.decode_abi(types, cartesi.fromhex(assert(chain:call(factory, abi:calldata(name, arguments)))))
     end
@@ -1099,8 +1143,29 @@ function M.read_geometry(chain, abi, factory)
     local levels = {}
     for level = 0, 1 do
         local parameters = view("tournamentParameters", { level }, "(uint64,uint64,uint64,uint64,uint64,uint64)")
-        levels[level] = { log2step = eth.small(parameters[2]), height = eth.small(parameters[3]) }
+        levels[level] = {
+            log2step = eth.small(parameters[2]),
+            height = eth.small(parameters[3]),
+            response_budget = eth.small(parameters[4]),
+            commitment_budget = eth.small(parameters[5]),
+        }
     end
+    return levels
+end
+
+-- The blocks Dave's clocks grant at each level to build a commitment and to compute a response.
+function M.read_budgets(chain, abi, factory)
+    local budgets = {}
+    for level, parameters in pairs(read_levels(chain, abi, factory)) do
+        budgets[level] = { commitment = parameters.commitment_budget, response = parameters.response_budget }
+    end
+    return budgets
+end
+
+-- Reads the claim geometry from the tournament factory. Level 0 is the mcycle claim, whose stride
+-- is one period of uarch cycles, and level 1 the uarch claim, whose stride is one uarch cycle.
+function M.read_geometry(chain, abi, factory)
+    local levels = read_levels(chain, abi, factory)
     local geometry = prt.new_geometry(levels[1].height - cartesi.ROLLUP_LOG2_MAX_UARCH_CYCLES_PER_MCYCLE)
     assert(
         levels[0].height == geometry.mcycle_height
@@ -1131,6 +1196,7 @@ local function new(args)
         epoch = args.epoch,
         initial_hash = args.initial_hash,
         geometry = args.geometry,
+        budgets = args.budgets,
         input_paths = args.input_paths,
         claim_staging_period = args.claim_staging_period,
         observation_policy = rpc_client.policy(args.observation_policy or 4),
@@ -1151,6 +1217,7 @@ end
 
 function M.new(args)
     assert(args.geometry, "missing factory geometry")
+    assert(args.budgets, "missing factory budgets")
     assert(args.transactions, "missing transaction journal")
     assert(args.player and args.signer and args.label, "missing player, signer, or label")
     return new(args)
@@ -1160,6 +1227,7 @@ end
 -- tick watches instead of publishing, reporting what a validator should have done but has not.
 function M.new_sentinel(args)
     assert(args.geometry, "missing factory geometry")
+    assert(args.budgets, "missing factory budgets")
     assert(args.player and args.label, "missing player or label")
     local sentinel = new(args)
     sentinel.sentinel = true
