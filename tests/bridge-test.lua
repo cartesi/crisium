@@ -6,6 +6,8 @@ local rpc_client = require("crisium.rpc")
 local bridge = require("crisium.bridge")
 local prt = require("crisium.player")
 local geometry = prt.new_geometry(10)
+-- Budgets long enough that no test interaction falls behind, unless the test means it to.
+local budgets = { [0] = { commitment = 1000, response = 100 }, [1] = { commitment = 1000, response = 100 } }
 local hash = "0x" .. string.rep("ab", 32)
 
 -- A coordinate splits into input, period and offset, and one past the epoch's range is rejected.
@@ -47,6 +49,12 @@ do
         { log2step = 1, height = geometry.uarch_height },
     })
     assert(not pcall(bridge.read_geometry, chain, abi, "factory"), "a uarch level with a stride was accepted")
+end
+-- An mcycle bundle holds periods of a single input, so a period too long for one bundle per input is refused.
+do
+    local log2_period = cartesi.ROLLUP_LOG2_MAX_MCYCLES_PER_ADVANCE_STATE - prt.LOG2_BUNDLE_MCYCLE_COUNT
+    assert(prt.new_geometry(log2_period).periods_per_input == 1 << prt.LOG2_BUNDLE_MCYCLE_COUNT)
+    assert(not pcall(prt.new_geometry, log2_period + 1), "a period longer than an input's bundle was accepted")
 end
 
 -- The log history fetches only the blocks it has not seen. After a reorg it drops the logs past
@@ -427,6 +435,7 @@ local two = { label = "two", player = {}, signer = { address = "bob" }, claims =
 local function new_scheduler(fixture, cleanup)
     local scheduler = bridge.new({
         geometry = geometry,
+        budgets = budgets,
         transactions = {},
         chain = {},
         abi = {},
@@ -581,6 +590,7 @@ local seal = log(
 local canonical = "head"
 local reader = bridge.new({
     geometry = geometry,
+    budgets = budgets,
     transactions = {},
     chain = {
         head = function()
@@ -701,6 +711,7 @@ do
     local requested = {}
     local args = {
         geometry = geometry,
+        budgets = budgets,
         transactions = {},
         chain = {
             -- The observation head is block 8, and the retirement policy's head is block 5
@@ -834,6 +845,7 @@ local function accumulating(policy, first_input_block, input_directory)
     end
     local session = epoch.new({
         geometry = geometry,
+        budgets = budgets,
         transactions = {},
         chain = source,
         input_policy = policy or 0,
@@ -1019,6 +1031,7 @@ for _, submitter in ipairs({ "alice", "bob" }) do
     local pending
     local retiring = bridge.new({
         geometry = geometry,
+        budgets = budgets,
         transactions = {
             pending = function()
                 return pending
@@ -1101,6 +1114,7 @@ do
     local reports = {}
     local sentinel = bridge.new_sentinel({
         geometry = geometry,
+        budgets = budgets,
         chain = {},
         abi = {},
         root = "root",
@@ -1308,6 +1322,7 @@ do
     }
     local client = bridge.new({
         geometry = geometry,
+        budgets = budgets,
         chain = source,
         transactions = publisher,
         abi = {},
@@ -1368,6 +1383,7 @@ do
     local submitted = {}
     local client = bridge.new({
         geometry = geometry,
+        budgets = budgets,
         chain = {
             head = function()
                 return observed.tip, observed.tip_hash
@@ -1495,6 +1511,7 @@ do
     }
     local client = bridge.new({
         geometry = geometry,
+        budgets = budgets,
         chain = {},
         abi = {
             -- This fixture exercises job derivation without publication.
@@ -1566,6 +1583,96 @@ do
     local refreshed = client:refresh()
     assert(observations == 2 and builds == 3 and refreshed.tip == 100)
     assert(#client:jobs(refreshed) == 0, "claim execution scheduled an expired join")
+end
+
+-- A player pauses in a long computation. Running in a coroutine, the bridge yields at each pause and
+-- reports falling_behind_dispute once, when the tip it is resumed with reaches the commitment budget past
+-- the tip at which the computation started. Outside a coroutine, it runs the computation through. Either way
+-- it builds the same claim, and an error in the player propagates.
+do
+    local response = repeated_claim(cartesi.keccak256("paused"), geometry.mcycle_height)
+    local pauses, reports = 0, {}
+    local player = { event_handler = {} }
+    function player.event_handler.commit_mcycle_claim()
+        for _ = 1, 3 do
+            pauses = pauses + 1
+            coroutine.yield()
+        end
+        return response
+    end
+    function player.report_anomaly(_, kind, format, ...)
+        reports[#reports + 1] = { kind = kind, message = string.format(format, ...) }
+    end
+    local root = {
+        address = "root",
+        creation = creation,
+        descriptor = {
+            initialHash = hash,
+            baseCycle = evmu.bint(0),
+            height = geometry.mcycle_height,
+            log2Stride = geometry.uarch_height,
+            level = 0,
+            kind = 1,
+            startInstant = 0,
+            allowance = 100,
+        },
+        joined = {},
+        standing = { matchCount = 1 },
+    }
+    local view = {
+        head = 4,
+        tip = 8,
+        order = { root },
+        contexts = { root = root },
+        events = {},
+        matches = {},
+        deleted = {},
+        recovered = {},
+    }
+    local function new_client()
+        return bridge.new({
+            geometry = geometry,
+            budgets = { [0] = { commitment = 5, response = 1 }, [1] = { commitment = 5, response = 1 } },
+            chain = {},
+            abi = {},
+            root = "root",
+            factory = "factory",
+            consensus = "consensus",
+            epoch = 2,
+            player = player,
+            signer = { address = "alice" },
+            label = "paused",
+            transactions = {},
+        })
+    end
+    local expected = bridge.encode_claim(response, geometry.mcycle_height)
+    local client = new_client()
+    local task = coroutine.create(client.update_claims)
+    assert(coroutine.resume(task, client, view))
+    local yields = 0
+    for _, tip in ipairs({ 10, 13, 20 }) do
+        assert(coroutine.status(task) == "suspended", "the bridge did not yield at a player pause")
+        yields = yields + 1
+        assert(coroutine.resume(task, tip))
+        assert(#reports == (tip >= 13 and 1 or 0), "falling_behind_dispute was not reported once at the budget")
+    end
+    assert(coroutine.status(task) == "dead" and yields == 3 and pauses == 3)
+    assert(client.claims.root.root == expected.root, "the paused computation built another claim")
+    assert(
+        reports[1].kind == "falling_behind_dispute"
+            and reports[1].message == "at epoch 2: commit_mcycle_claim has run for 5 blocks, past its budget of 5",
+        "unexpected falling_behind_dispute report"
+    )
+    client = new_client()
+    client:update_claims(view)
+    assert(pauses == 6 and #reports == 1 and client.claims.root.root == expected.root, "the unpaused run differed")
+    function player.event_handler.commit_mcycle_claim()
+        coroutine.yield()
+        error("player failure")
+    end
+    local failing = new_client()
+    local ok, err = pcall(failing.update_claims, failing, view)
+    assert(not ok and tostring(err):find("player failure"), "a player error did not propagate")
 end
 
 -- A restarted bridge binds its claims from the chain. After the joining windows close, a fresh bridge
@@ -1643,6 +1750,7 @@ do
         local construct = sentinel and bridge.new_sentinel or bridge.new
         return construct({
             geometry = geometry,
+            budgets = budgets,
             chain = {},
             abi = {},
             root = "root",
@@ -2121,6 +2229,7 @@ do
         local reports, submissions = {}, 0
         local checking = bridge.new({
             geometry = geometry,
+            budgets = budgets,
             epoch = monitored_epoch,
             root = "root",
             factory = "factory",
@@ -2298,6 +2407,7 @@ do
     end
     local client = bridge.new({
         geometry = geometry,
+        budgets = budgets,
         chain = {},
         abi = {},
         root = "root",
@@ -2353,6 +2463,7 @@ do
     }
     local client = bridge.new({
         geometry = geometry,
+        budgets = budgets,
         chain = {
             head = function()
                 return observed.tip, observed.tip_hash
@@ -2443,6 +2554,7 @@ do
     local function new_client(epoch_number, keys, lasts)
         local client = bridge.new({
             geometry = geometry,
+            budgets = budgets,
             chain = {
                 head = function()
                     return observed.tip, observed.tip_hash
@@ -2613,6 +2725,7 @@ do
         }
         local monitor = bridge.new_sentinel({
             geometry = geometry,
+            budgets = budgets,
             chain = chain,
             abi = {
                 event = function(_, item)

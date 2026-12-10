@@ -40,6 +40,9 @@ local LOG2_MAX_MCYCLES_PER_ADVANCE_STATE = cartesi.ROLLUP_LOG2_MAX_MCYCLES_PER_A
 local LOG2_MAX_UARCH_CYCLES_PER_MCYCLE = cartesi.ROLLUP_LOG2_MAX_UARCH_CYCLES_PER_MCYCLE
 local UARCH_CYCLE_MAX = cartesi.UARCH_CYCLE_MAX
 local HTIF_YIELD_REASON_ADVANCE_STATE = cartesi.HTIF_YIELD_REASON_ADVANCE_STATE
+-- An mcycle bundle holds 2^LOG2_BUNDLE_MCYCLE_COUNT periods of one input. Opening it collects them again, which at
+-- 2^18 mcycles per period takes about a tenth of a second.
+local LOG2_BUNDLE_MCYCLE_COUNT = 8
 
 -- Protocol offsets are zero-based and scoped to their epoch, input, or period (mcycle boundaries are
 -- absolute). The epoch period offset and the state transition offset stay separate to fit in 64 bits.
@@ -68,6 +71,10 @@ local function new_geometry(log2_mcycles_per_period)
         - log2_mcycles_per_period
     local uarch_height = log2_mcycles_per_period + LOG2_MAX_UARCH_CYCLES_PER_MCYCLE
     assert(mcycle_height < 63 and uarch_height < 63, "claim leaf counts must fit in signed 64-bit integers")
+    assert(
+        log2_mcycles_per_period + LOG2_BUNDLE_MCYCLE_COUNT <= LOG2_MAX_MCYCLES_PER_ADVANCE_STATE,
+        "an mcycle bundle must fit in one input"
+    )
     return {
         log2_mcycles_per_period = log2_mcycles_per_period,
         mcycles_per_period = 1 << log2_mcycles_per_period,
@@ -92,11 +99,12 @@ end
 -- height, and queries below a bundle are answered by opening it.
 ------------------------------------------------------------
 
-local LOG2_BUNDLE_MCYCLE_COUNT = 4
 -- A uarch bundle is one whole mcycle, so a uarch claim stores one hash per mcycle.
 local LOG2_BUNDLE_UARCH_CYCLE_COUNT = LOG2_MAX_UARCH_CYCLES_PER_MCYCLE
-local LOG2_HASHES_PER_COLLECTION = 8
-local LOG2_ESTIMATED_UARCH_CYCLES_PER_MCYCLE = 10 -- assume about 1024 uarch cycles per mcycle
+-- A long computation pauses about every 5 seconds. The machine runs about 2^31 mcycles in that time, whether
+-- running plainly or collecting mcycle hashes, and about 2^9 mcycles collecting uarch hashes.
+local MCYCLES_PER_RUN_CHUNK = 1 << 31
+local MCYCLES_PER_UARCH_COLLECTION_CHUNK = 1 << 9
 local MAX_MCYCLES_PER_ADVANCE_STATE = 1 << LOG2_MAX_MCYCLES_PER_ADVANCE_STATE
 -- More input boundaries kept means fewer inputs replayed to reach a disputed one.
 local DEFAULT_MACHINE_CACHE_CAPACITY = 32
@@ -141,6 +149,27 @@ local function is_at_fixed_point(break_reason)
     return is_halted(break_reason) or is_yielded_manual(break_reason) or is_mcycle_overflow(break_reason)
 end
 
+-- Between bounded pieces of a long computation, yields to a caller that runs the player in a coroutine, so it
+-- can take turns with other work. Called outside a coroutine, the computation runs whole.
+local function pause()
+    if coroutine.isyieldable() then
+        coroutine.yield()
+    end
+end
+
+-- Runs the machine to mcycle_end in chunks of MCYCLES_PER_RUN_CHUNK, pausing between them, and returns the break
+-- reason of the run as a whole.
+local function run_in_chunks(machine, mcycle_end)
+    while true do
+        local chunk_end = usaturating_add(machine:read_reg("mcycle"), MCYCLES_PER_RUN_CHUNK, mcycle_end)
+        local break_reason = machine:run(chunk_end)
+        if not is_target_mcycle(break_reason) or chunk_end == mcycle_end then
+            return break_reason
+        end
+        pause()
+    end
+end
+
 local function is_rx_accepted(yield_reason)
     return yield_reason == cartesi.HTIF_YIELD_MANUAL_REASON_RX_ACCEPTED
 end
@@ -158,16 +187,6 @@ local function receive_cmio_request(machine)
     local cmd, reason, data = machine:receive_cmio_request()
     assert(cmd == cartesi.HTIF_YIELD_CMD_MANUAL or cmd == cartesi.HTIF_YIELD_CMD_AUTOMATIC, "unexpected yield command")
     return reason, data
-end
-
--- Returns the mcycle span of 2^LOG2_HASHES_PER_COLLECTION bundle roots (capped at MCYCLE_MAX), which
--- bounds the hashes one collection call holds.
-local function mcycle_hashes_collection_chunk_size(log2_period, log2_bundle_mcycle_count)
-    local log2_collection_chunk_size = log2_period + log2_bundle_mcycle_count + LOG2_HASHES_PER_COLLECTION
-    if log2_collection_chunk_size >= 64 then
-        return cartesi.MCYCLE_MAX
-    end
-    return 1 << log2_collection_chunk_size
 end
 
 -- The path of a name in an epoch directory, or nil for a player without one.
@@ -445,7 +464,7 @@ local function new_null_computation_hash_builder()
         begin_epoch = noop,
         begin_input = noop,
         run = function(_, machine, mcycle_end)
-            return machine:run(mcycle_end)
+            return run_in_chunks(machine, mcycle_end)
         end,
         end_input = noop,
         end_epoch = noop,
@@ -556,6 +575,7 @@ local function mcycle_computation_hash_run(builder, machine, mcycle_end)
             collected.partial_bundle
         )
         mcycle_computation_hash_push_collected(builder, machine, collected)
+        pause()
     until not is_target_mcycle(collected.break_reason) or chunk_end == mcycle_end
     builder.mcycle_phase = collected.mcycle_phase
     builder.partial_bundle = collected.partial_bundle
@@ -583,7 +603,7 @@ local function new_mcycle_computation_hash_builder(log2_mcycles_per_period)
         height = height,
         bundle_height = LOG2_BUNDLE_MCYCLE_COUNT,
         log2_period = log2_mcycles_per_period,
-        collection_chunk_size = mcycle_hashes_collection_chunk_size(log2_mcycles_per_period, LOG2_BUNDLE_MCYCLE_COUNT),
+        collection_chunk_size = MCYCLES_PER_RUN_CHUNK,
         max_bundles_per_input = (1 << log2_periods_per_input) >> LOG2_BUNDLE_MCYCLE_COUNT,
         begin_epoch = mcycle_computation_hash_begin_epoch,
         begin_input = mcycle_computation_hash_begin_input,
@@ -596,15 +616,6 @@ end
 ------------------------------------------------------------
 -- Uarch computation hashes
 ------------------------------------------------------------
-
--- Returns an mcycle span of at least one that yields about 2^LOG2_HASHES_PER_COLLECTION hashes,
--- estimating each mcycle's execution bundles plus its halt and reset bundles.
-local function uarch_hashes_collection_chunk_size(log2_bundle_uarch_cycle_count)
-    local cycle_bundle_count = log2_bundle_uarch_cycle_count < LOG2_ESTIMATED_UARCH_CYCLES_PER_MCYCLE
-            and (1 << (LOG2_ESTIMATED_UARCH_CYCLES_PER_MCYCLE - log2_bundle_uarch_cycle_count))
-        or 1
-    return math.max(1, (1 << LOG2_HASHES_PER_COLLECTION) // (cycle_bundle_count + 2))
-end
 
 -- Append execution bundles, halt repetitions, and the reset-ending bundle for one mcycle.
 local function uarch_computation_hash_push_mcycle(builder, frontier, hashes, mcycle_hashes_begin, mcycle_hashes_end)
@@ -683,7 +694,7 @@ local function uarch_computation_hash_run(builder, machine, mcycle_end)
     local chunk_end = machine:read_reg("mcycle")
     if math.ult(chunk_end, builder.collection_mcycle_begin) then
         local wanted_mcycle = umin(mcycle_end, builder.collection_mcycle_begin)
-        local break_reason = machine:run(wanted_mcycle)
+        local break_reason = run_in_chunks(machine, wanted_mcycle)
         if not is_target_mcycle(break_reason) or wanted_mcycle ~= builder.collection_mcycle_begin then
             return break_reason
         end
@@ -694,6 +705,7 @@ local function uarch_computation_hash_run(builder, machine, mcycle_end)
         chunk_end = usaturating_add(chunk_end, builder.collection_chunk_size, mcycle_end)
         collected = machine:collect_uarch_cycle_root_hashes(chunk_end, builder.bundle_height, builder.revert_uarch_tail)
         builder:push_collected(collected)
+        pause()
     until not is_target_mcycle(collected.break_reason) or chunk_end == mcycle_end
     return collected.break_reason
 end
@@ -723,7 +735,7 @@ local function new_uarch_cycle_computation_hash_builder(log2_mcycles_per_period,
         height = height,
         input_period_offset = input_period_offset,
         bundle_height = LOG2_BUNDLE_UARCH_CYCLE_COUNT,
-        collection_chunk_size = uarch_hashes_collection_chunk_size(LOG2_BUNDLE_UARCH_CYCLE_COUNT),
+        collection_chunk_size = MCYCLES_PER_UARCH_COLLECTION_CHUNK,
         begin_epoch = uarch_computation_hash_begin_epoch,
         begin_input = uarch_computation_hash_begin_input,
         run = uarch_computation_hash_run,
@@ -1406,11 +1418,15 @@ function player_meta.__index:collect_mcycle_bundle(epoch_input_offset, input_bun
     -- Deliver the input and stay at its boundary. The machine advances to the bundle and pads it
     -- with its fixed-point state hash when the input stops early.
     begin_input(builder, pair, epoch_input_offset, self:read_input(epoch_input_offset))
-    local hashes = machine:collect_mcycle_bundle(
-        input_bundle_offset,
-        self.geometry.log2_mcycles_per_period,
-        LOG2_BUNDLE_MCYCLE_COUNT
-    )
+    -- Run to the start of the bundle in chunks, through automatic yields, and collect the bundle from there.
+    local log2_period = self.geometry.log2_mcycles_per_period
+    local bundle_mcycle_begin =
+        usaturating_add(machine:read_reg("mcycle"), input_bundle_offset << (log2_period + LOG2_BUNDLE_MCYCLE_COUNT))
+    local break_reason
+    repeat
+        break_reason = run_in_chunks(machine, bundle_mcycle_begin)
+    until is_target_mcycle(break_reason) or is_at_fixed_point(break_reason)
+    local hashes = machine:collect_mcycle_bundle(0, log2_period, LOG2_BUNDLE_MCYCLE_COUNT)
     local forest = hash_tree.frontier_forest(LOG2_BUNDLE_MCYCLE_COUNT, "keccak256")
     hash_tree.frontier_forest_append(forest, hashes, 1, #hashes + 1)
     return forest

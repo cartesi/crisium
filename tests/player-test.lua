@@ -291,8 +291,10 @@ end
 -- Collector results include a final padding root at a fixed point. It is not an extra
 -- ordinary bundle when the requested coverage is already full.
 for _, case in ipairs({
-    { log2_period = 44, ordinary = 1 }, -- one full input bundle, plus the unused padding descriptor
-    { log2_period = 43, ordinary = 1 }, -- one completed bundle, followed by one padding bundle
+    -- one full input bundle, plus the unused padding descriptor
+    { log2_period = cartesi.ROLLUP_LOG2_MAX_MCYCLES_PER_ADVANCE_STATE - LOG2_BUNDLE_MCYCLE_COUNT, ordinary = 1 },
+    -- one completed bundle, followed by one padding bundle
+    { log2_period = cartesi.ROLLUP_LOG2_MAX_MCYCLES_PER_ADVANCE_STATE - LOG2_BUNDLE_MCYCLE_COUNT - 1, ordinary = 1 },
 }) do
     local ordinary, state_hash = keccak("ordinary bundle"), keccak("final state")
     local padding = state_hash
@@ -334,6 +336,63 @@ for _, case in ipairs({
         hash_tree.frontier_forest_get_node_hash(forest, last_leaf, builder.bundle_height) == padding,
         "fixed-point padding has the wrong final sample"
     )
+end
+
+-- A collection that spans several chunks pauses after each one when it runs in a coroutine, and builds
+-- the same forest as one that runs outside a coroutine and never pauses.
+do
+    local state_hash = keccak("final state")
+    local padding = state_hash
+    for _ = 1, LOG2_BUNDLE_MCYCLE_COUNT do
+        padding = keccak(padding, padding)
+    end
+    -- One bundle per 2^31-mcycle chunk, three ordinary bundles, and then the fixed point
+    local log2_period = 31 - LOG2_BUNDLE_MCYCLE_COUNT
+    local function build()
+        local machine, calls = { mcycle = 0 }, 0
+        function machine:read_reg(name)
+            if name == "iflags_Y" then
+                return 0
+            end
+            assert(name == "mcycle")
+            return self.mcycle
+        end
+        function machine.get_root_hash()
+            return state_hash
+        end
+        function machine:collect_mcycle_root_hashes(mcycle_end)
+            -- The epoch starts at the fixed point of the previous one
+            if mcycle_end == self.mcycle then
+                return { hashes = { padding }, break_reason = cartesi.BREAK_REASON_YIELDED_MANUALLY, mcycle_phase = 0 }
+            end
+            calls = calls + 1
+            self.mcycle = mcycle_end
+            if calls <= 3 then
+                return {
+                    hashes = { keccak("bundle " .. calls) },
+                    break_reason = cartesi.BREAK_REASON_REACHED_TARGET_MCYCLE,
+                    mcycle_phase = 0,
+                }
+            end
+            return { hashes = { padding }, break_reason = cartesi.BREAK_REASON_MCYCLE_OVERFLOW, mcycle_phase = 0 }
+        end
+        local builder = prt.new_mcycle_computation_hash_builder(log2_period)
+        builder:begin_epoch(machine)
+        builder:begin_input(machine, 0)
+        assert(builder:run(machine, cartesi.MCYCLE_MAX) == cartesi.BREAK_REASON_MCYCLE_OVERFLOW)
+        builder:end_input(machine)
+        return hash_tree.frontier_forest_get_root_hash(builder:end_epoch()), calls
+    end
+    local unpaused_root, unpaused_calls = build()
+    local task, pauses = coroutine.create(build), 0
+    local ok, paused_root, paused_calls = coroutine.resume(task)
+    while coroutine.status(task) == "suspended" do
+        pauses = pauses + 1
+        ok, paused_root, paused_calls = coroutine.resume(task)
+    end
+    assert(ok, paused_root)
+    assert(unpaused_calls == 4 and paused_calls == 4 and pauses == 4, "the collection did not pause after each chunk")
+    assert(paused_root == unpaused_root, "pausing changed the computation hash")
 end
 
 -- A fully occupied epoch retains the final execution bundle's path, including when the
@@ -1299,10 +1358,16 @@ do
     end
     local mcycle_bundle = repeated_forest(LOG2_BUNDLE_MCYCLE_COUNT, keccak("mcycle leaf"), 0)
     local uarch_bundle = repeated_forest(LOG2_BUNDLE_UARCH_CYCLE_COUNT, keccak("uarch leaf"), 0)
-    local player = new_test_player({ mcycle_height = 8, uarch_height = 22, periods_per_input = 64 })
+    -- Four bundles per input and sixteen in the epoch
+    local mcycle_height = LOG2_BUNDLE_MCYCLE_COUNT + 4
+    local player = new_test_player({
+        mcycle_height = mcycle_height,
+        uarch_height = 22,
+        periods_per_input = 4 << LOG2_BUNDLE_MCYCLE_COUNT,
+    })
     -- Keep only roots so the queries must collect their bundles.
     player.mcycle_forest =
-        repeated_forest(8, hash_tree.frontier_forest_get_root_hash(mcycle_bundle), LOG2_BUNDLE_MCYCLE_COUNT)
+        repeated_forest(mcycle_height, hash_tree.frontier_forest_get_root_hash(mcycle_bundle), LOG2_BUNDLE_MCYCLE_COUNT)
     local uarch_forest =
         repeated_forest(22, hash_tree.frontier_forest_get_root_hash(uarch_bundle), LOG2_BUNDLE_UARCH_CYCLE_COUNT)
     local mcycle = player:new_mcycle_tree()
@@ -1316,7 +1381,8 @@ do
         assert(self == moved and input == 3 and period == 5 and mcycle_offset == 2, "wrong uarch collector context")
         return uarch_bundle
     end
-    hash_tree.verify_slice(mcycle:get_proof(moved, 128))
+    -- The ninth bundle is the first of input 2
+    hash_tree.verify_slice(mcycle:get_proof(moved, 8 << LOG2_BUNDLE_MCYCLE_COUNT))
     local position = 2 << LOG2_BUNDLE_UARCH_CYCLE_COUNT
     local left, right = uarch:get_child_hashes(moved, position, 1)
     assert(left == keccak("uarch leaf") and right == left, "wrong uarch children")

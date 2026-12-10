@@ -520,6 +520,7 @@ assert(
 )
 local template_hash = assert(chain:call(app, abi:calldata("getTemplateHash", {}))):lower()
 local geometry = bridge.read_geometry(chain, abi, factory)
+local budgets = bridge.read_budgets(chain, abi, factory)
 
 local signer = validator and signing.new(cmdline.keystore, cmdline.password_file)
 if not fs.exists(cmdline.state) then
@@ -655,8 +656,9 @@ local function get_seal(number)
     end
 end
 
--- One listener per epoch, opened once its checkpoint exists and the previous epoch is sealed.
-local listeners, next_epoch = {}, first_epoch
+-- One listener per epoch, opened once its checkpoint exists and the previous epoch is sealed. Each followed
+-- epoch is a record of its listener and of the main loop's schedule for it.
+local epochs, next_epoch = {}, first_epoch
 local function open_epochs()
     while true do
         local checkpoint_directory = cmdline.checkpoints .. "/epoch-" .. next_epoch
@@ -676,7 +678,7 @@ local function open_epochs()
             fs.create_directory(input_directory)
             fs.sync_directory(input_root)
         end
-        listeners[#listeners + 1] = epoch.new({
+        local listener = epoch.new({
             chain = chain,
             transactions = transactions,
             abi = abi,
@@ -689,6 +691,7 @@ local function open_epochs()
             initial_hash = cartesi.tohex(dapp.initial_state_hash),
             previous_outputs_merkle_root = previous_seal and manifest.outputs_merkle_root or eth.zero,
             geometry = geometry,
+            budgets = budgets,
             input_directory = input_directory,
             player = new_player(
                 dapp,
@@ -709,6 +712,7 @@ local function open_epochs()
             -- An input logged in the previous seal's block can still belong to this epoch
             first_input_block = previous_seal and eth.small(previous_seal.log.blockNumber) or first_block,
         })
+        epochs[#epochs + 1] = { listener = listener }
         next_epoch = next_epoch + 1
     end
 end
@@ -720,8 +724,8 @@ local oldest_stored, newest_finished = oldest_checkpoint or first_epoch, -1
 local function remove_finished_epochs(epoch_number)
     newest_finished = math.max(newest_finished, epoch_number)
     while oldest_stored <= newest_finished - cmdline.keep_epochs do
-        for _, listener in ipairs(listeners) do
-            if listener.epoch == oldest_stored then
+        for _, followed in ipairs(epochs) do
+            if followed.listener.epoch == oldest_stored then
                 return
             end
         end
@@ -732,57 +736,23 @@ local function remove_finished_epochs(epoch_number)
     end
 end
 
--- One pass over every epoch: each listener polls and, once its epoch is sealed, its dispute bridge
--- ticks. The status reports whether the pass published, the next block it needs, how many of each
--- epoch's inputs it has received, whether each epoch is sealed, and why it stopped, if it did.
-local function pass()
-    open_epochs()
-    local status = { epochs = {}, published = false }
-    local disputes = {}
-    for _, listener in ipairs(listeners) do
-        local dispute = measure("poll", listener.poll, listener)
-        status.epochs[tostring(listener.epoch)] = { inputs = #listener.input_paths, sealed = dispute ~= nil }
-        disputes[#disputes + 1] = dispute
-    end
-    -- Only the newest sealed epoch has deadlines (older ones keep at most bond recoveries), so its bridge
-    -- ticks first and takes the signer's next nonce before them.
-    for i = #disputes, 1, -1 do
-        local dispute = disputes[i]
+-- An epoch's pass over a tip: its listener checks its backlog and polls and, once the epoch is sealed, its
+-- dispute bridge ticks. It returns the epoch's part of the status: how many inputs the listener has received,
+-- whether the epoch is sealed, whether the pass published or must retry, the next block the bridge needs, and why
+-- it stopped, if it did.
+local function pass(listener, tip)
+    listener:check_backlog(tip)
+    local dispute = measure("poll", listener.poll, listener)
+    local result = { inputs = #listener.input_paths, sealed = dispute ~= nil }
+    if dispute then
         local snapshot, published, next_block = measure("tick", dispute.tick, dispute)
         -- A rejected observation leaves the bridge to try again at the same tip.
-        status.retry = status.retry or snapshot == nil
-        status.published = status.published or published
-        if next_block then
-            status.next_block = math.min(status.next_block or next_block, next_block)
-        end
-        status.terminal = status.terminal or dispute.terminal
+        result.retry = snapshot == nil
+        result.published = published
+        result.next_block = next_block
+        result.terminal = dispute.terminal
     end
-    -- A finished epoch has nothing left to do, so its listener, bridge and player are dropped
-    for i = #listeners, 1, -1 do
-        local dispute = listeners[i].dispute
-        if dispute and dispute.finished then
-            local finished = table.remove(listeners, i)
-            io.stderr:write("Epoch ", finished.epoch, ": finished, no longer observed.\n")
-            do
-                local _ <close> = finished.player
-            end
-            remove_input_directory(get_input_directory(finished.epoch))
-            if not new_replacement_player then
-                remove_finished_epochs(finished.epoch)
-            end
-        end
-    end
-    return status
-end
-
--- One step of work without a deadline for every player, sealed epochs first, and whether any has more.
-local function idle()
-    local more = false
-    for i = #listeners, 1, -1 do
-        local player = listeners[i].player
-        more = player.event_handler.idle(player) or more
-    end
-    return more
+    return result
 end
 
 -- The status replaces the previous one whole, so a reader never sees a partial status.
@@ -794,31 +764,129 @@ local function store_status(status)
     end
 end
 
--- A player passes again whenever the tip changes, and right away after a pass that published or
--- must retry. Otherwise it does idle work, one step at a time, checking the tip between steps. With
--- nothing to do, with --ws it waits for the node to push the next header, and reads the tip itself at
--- least once per poll interval in case a header was missed. Otherwise it polls at that interval.
-local heads = cmdline.ws and websocket.new_head_subscription(cmdline.ws)
-local last_hash, again = nil, true
-while true do
-    local tip, tip_hash = chain:head()
-    if again or tip_hash ~= last_hash then
-        -- A new block follows the idle time of the previous one
-        if last_hash and tip_hash ~= last_hash then
-            for _, listener in ipairs(listeners) do
-                listener:check_backlog(tip)
-            end
+-- The status once every epoch has passed the tip, or nil before then. It reports the tip, whether any
+-- pass over it published or must retry, the earliest block any bridge needs, each epoch's part, and why
+-- crisium stopped, if it did.
+local function get_status(tip, tip_hash)
+    local status = { tip = tip, tip_hash = tip_hash, epochs = {}, published = false, profile = profile }
+    for _, followed in ipairs(epochs) do
+        local passed = followed.passed
+        if not passed or passed.tip_hash ~= tip_hash then
+            return nil
         end
-        local status = pass()
-        status.tip, status.tip_hash, status.profile = tip, tip_hash, profile
-        store_status(status)
-        assert(not status.terminal, status.terminal)
-        last_hash, again = tip_hash, status.published or status.retry
-    elseif not idle() then
+        local result = passed.result
+        status.epochs[tostring(followed.listener.epoch)] = { inputs = result.inputs, sealed = result.sealed }
+        status.retry = status.retry or result.retry
+        status.published = status.published or result.published
+        if result.next_block then
+            status.next_block = math.min(status.next_block or result.next_block, result.next_block)
+        end
+        status.terminal = status.terminal or result.terminal
+    end
+    return status
+end
+
+-- Closes a finished epoch's listener, which closes its player, and removes its inputs and, for the honest player,
+-- the files of finished epochs it no longer keeps.
+local function remove_epoch(index)
+    local listener = table.remove(epochs, index).listener
+    io.stderr:write("Epoch ", listener.epoch, ": finished, no longer observed.\n")
+    do
+        local _ <close> = listener
+    end
+    remove_input_directory(get_input_directory(listener.epoch))
+    if not new_replacement_player then
+        remove_finished_epochs(listener.epoch)
+    end
+end
+
+-- Each epoch works in a task, a coroutine of its own that runs either a pass or one step of idle work. A pass is
+-- due whenever the tip changed since the epoch's last pass, and right away after one that published or must
+-- retry. Otherwise the epoch does idle work, and once it has none it rests until its next pass. A task yields
+-- whenever its player pauses in a long computation, and the epoch's next turn resumes it with the tip. A
+-- suspended task is always resumed before its epoch does anything else, and only an epoch's own task calls into
+-- its player, so no computation is left half done. An error in a task ends crisium. Returns "passed" when the
+-- turn finished a pass, "rested" when the epoch had nothing to do, and "busy" otherwise.
+local function take_turn(followed, tip, tip_hash)
+    local listener = followed.listener
+    local resumed
+    if followed.task then
+        resumed = table.pack(assert(coroutine.resume(followed.task, tip)))
+    else
+        local passed = followed.passed
+        if not passed or passed.tip_hash ~= tip_hash or passed.result.published or passed.result.retry then
+            followed.task, followed.pass = coroutine.create(pass), { tip = tip, tip_hash = tip_hash }
+        elseif followed.resting then
+            return "rested"
+        else
+            followed.task = coroutine.create(listener.idle)
+        end
+        resumed = table.pack(assert(coroutine.resume(followed.task, listener, tip)))
+    end
+    if coroutine.status(followed.task) == "suspended" then
+        return "busy"
+    end
+    followed.task = nil
+    local finished_pass = followed.pass
+    if finished_pass then
+        finished_pass.result = resumed[2]
+        followed.passed, followed.pass, followed.resting = finished_pass, nil, false
+        return "passed"
+    end
+    followed.resting = not resumed[2]
+    return "busy"
+end
+
+-- The epochs take turns, newest first: only the newest sealed epoch has deadlines (older ones keep at most bond
+-- recoveries), so its bridge takes the signer's next nonce before theirs. After each pass the status is written
+-- once every epoch has passed the same tip, and a finished epoch is removed. With no epoch open, the status of each
+-- tip is written as it is read, so a reader still sees crisium follow the chain. New epochs open whenever the tip
+-- changes or a pass finishes. While any epoch is busy, crisium reads the tip once per poll interval, or as soon
+-- as --ws pushes a header. With nothing to do, with --ws it waits for the node to push the next header, and reads
+-- the tip itself at least once per poll interval in case a header was missed. Otherwise it polls at that
+-- interval.
+local heads = cmdline.ws and websocket.new_head_subscription(cmdline.ws)
+local tip, tip_hash = chain:head()
+local tip_read_at, open_due = gettime(), true
+while true do
+    if open_due then
+        open_epochs()
+        open_due = false
+        if #epochs == 0 then
+            store_status(get_status(tip, tip_hash))
+        end
+    end
+    local busy = false
+    for i = #epochs, 1, -1 do
+        local followed = epochs[i]
+        local turn = take_turn(followed, tip, tip_hash)
+        if turn == "passed" then
+            local passed = followed.passed
+            local status = get_status(passed.tip, passed.tip_hash)
+            if status then
+                store_status(status)
+            end
+            assert(not passed.result.terminal, passed.result.terminal)
+            local dispute = followed.listener.dispute
+            if dispute and dispute.finished then
+                remove_epoch(i)
+            end
+            open_due = true
+        end
+        busy = busy or turn ~= "rested"
+    end
+    local read_due = not busy or (heads and heads:wait(0)) or gettime() - tip_read_at >= cmdline.poll_interval
+    if not busy then
         if heads then
             heads:wait(cmdline.poll_interval)
         else
             socket.sleep(cmdline.poll_interval)
         end
+    end
+    if read_due then
+        local previous_hash = tip_hash
+        tip, tip_hash = chain:head()
+        tip_read_at = gettime()
+        open_due = open_due or tip_hash ~= previous_hash
     end
 end
