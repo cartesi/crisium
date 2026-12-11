@@ -259,6 +259,8 @@ end
 
 -- With PRT_TEST_SENTINEL=stop-honest, the honest player and its supervisor are stopped for good, and the
 -- orchestrator no longer waits for it.
+-- The tip at which the stop-honest drill stopped the honest player, if it did
+local honest_stop_block
 local function stop_honest()
     local honest = players[1]
     if test_sentinel ~= "stop-honest" or stopped[honest.label] then
@@ -270,6 +272,7 @@ local function stop_honest()
         try_kill("-9", pid)
     end
     stopped[honest.label] = true
+    honest_stop_block = chain:head()
     io.stderr:write("Stopped the honest player for good.\n")
     return true
 end
@@ -456,13 +459,21 @@ end
 local try_mine = util.protect(function(blocks)
     return miner:rpc("anvil_mine", { string.format("0x%x", blocks) })
 end)
+-- A player can start a pass on any block of a step, since every block's header is pushed to it. A real chain
+-- grows by a block or so during a pass, so the demo mines at most this many blocks before the players have
+-- observed them: anvil's safe block, which lags the latest by 32, and its finalized block, which lags it by
+-- 64, then never pass a tip a player sampled earlier in its pass, and the state of every block it observed
+-- stays within the 256 blocks anvil keeps (--prune-history in demo.sh).
+local MINING_STEP_BLOCKS = 32
+
 -- The transactions sent since the last block go into a block of their own, so every player observes them before
--- the demo skips ahead. Each caller waits for the players and mines again until it reaches its block.
+-- the demo skips ahead. Each caller waits for the players and mines again until it reaches its block. A longer
+-- skip goes in steps, and the players observe each one.
 local function mine_to(number)
     local tip = chain:head()
-    if number > tip then
+    while number > tip do
         local pending = tonumber(assert(chain:rpc("txpool_status", {})).pending)
-        local blocks = pending > 0 and 1 or number - tip
+        local blocks = pending > 0 and 1 or math.min(number - tip, MINING_STEP_BLOCKS)
         local start = socket.gettime()
         local result, failure = try_mine(blocks)
         assert(
@@ -476,6 +487,13 @@ local function mine_to(number)
                 tostring(type(failure) == "table" and json.encode(failure) or failure)
             )
         )
+        if pending > 0 then
+            return
+        end
+        tip = tip + blocks
+        if tip < number then
+            await_players()
+        end
     end
 end
 
@@ -716,6 +734,18 @@ end
 
 -- A drill ends as soon as the sentinel has reported what it expects
 local function drill_done()
+    -- The honest player makes each join and move within its budget while it runs, so an action can only be
+    -- overdue after the drill stopped it
+    for line in fs.read_file("players/sentinel/log.txt"):gmatch("[^\n]+") do
+        local due_block, budget =
+            line:match("^sentinel: action_overdue .*: due since block (%d+), past its budget of (%d+)")
+        if due_block then
+            assert(
+                honest_stop_block and tonumber(due_block) + tonumber(budget) > honest_stop_block,
+                "the sentinel reported an action of the running honest player as overdue: " .. line
+            )
+        end
+    end
     print(
         "PRT_TEST_SENTINEL="
             .. test_sentinel
