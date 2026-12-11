@@ -63,7 +63,13 @@ do
     local log_history = require("crisium.log-history")
     local canonical, stream, fetches = {}, {}, {}
     local function add(number, block_hash)
-        stream[#stream + 1] = { blockNumber = string.format("0x%x", number), blockHash = block_hash, logIndex = "0x0" }
+        stream[#stream + 1] = {
+            address = "a",
+            blockNumber = string.format("0x%x", number),
+            blockHash = block_hash,
+            logIndex = "0x0",
+            removed = false,
+        }
         canonical[number] = block_hash
     end
     local chain = {
@@ -99,10 +105,67 @@ do
     assert(#logs == 2 and logs[1].blockHash == "a1" and logs[2].blockHash == "r8", "the reorg kept a replaced log")
     assert(table.concat(fetches, ",") == "0-5,6-9,2-9", "the history fetched blocks it had already seen")
     -- A leading zero would break the ordering of positions as strings.
-    stream[#stream + 1] = { blockNumber = "0x0a", blockHash = "a10", logIndex = "0x0" }
+    stream[#stream + 1] = { address = "a", blockNumber = "0x0a", blockHash = "a10", logIndex = "0x0", removed = false }
     canonical[10] = "a10"
     history:observe(10, "a10")
     assert(not pcall(history.get_logs, history, "a"), "a non-canonical log position was accepted")
+end
+
+-- The history checks each log once, as it arrives. A log the node marks removed in an incremental fetch
+-- makes the history forget everything, so the next observation fetches every block again. A log of
+-- another address or past the observation head is rejected.
+do
+    local log_history = require("crisium.log-history")
+    local stream, fetches = {}, {}
+    local function add(number, fields)
+        local item = { address = "a", blockNumber = string.format("0x%x", number), blockHash = "b" .. number }
+        item.logIndex, item.removed = "0x0", false
+        for name, value in pairs(fields or {}) do
+            item[name] = value
+        end
+        stream[#stream + 1] = item
+    end
+    local chain = {
+        -- Every block stays canonical, so only removed logs make the history start over
+        is_canonical = function()
+            return true
+        end,
+        logs = function(_, _, last_block, first_block)
+            fetches[#fetches + 1] = first_block .. "-" .. last_block
+            local result = {}
+            for _, item in ipairs(stream) do
+                local number = tonumber(item.blockNumber)
+                if number >= first_block and number <= last_block then
+                    result[#result + 1] = item
+                end
+            end
+            return result
+        end,
+    }
+    local history = log_history.new(chain)
+    add(1)
+    history:observe(5, "h5")
+    assert(#history:get_logs("a") == 1)
+    add(7, { removed = true })
+    history:observe(9, "h9")
+    assert(history:get_logs("a") == nil, "a log removed in an incremental fetch was accepted")
+    assert(history.head == nil and next(history.logs) == nil, "the history kept logs after a removed log")
+    stream[2].removed = false
+    history:observe(9, "h9")
+    assert(#history:get_logs("a") == 2, "the history did not fetch again after a removed log")
+    assert(table.concat(fetches, ",") == "0-5,6-9,0-9", "the history did not start over after a removed log")
+    add(11, { address = "b" })
+    history:observe(12, "h12")
+    assert(not pcall(history.get_logs, history, "a"), "a log of another address was accepted")
+    -- A misbehaving node can return a log outside the requested blocks
+    history:reset()
+    stream[3] = nil
+    add(20)
+    history:observe(12, "h12")
+    chain.logs = function()
+        return { stream[3] }
+    end
+    assert(not pcall(history.get_logs, history, "a"), "a log past the observation head was accepted")
 end
 
 -- Given the head's parent hash, the history keeps its logs without reading the chain when the
@@ -112,7 +175,13 @@ do
     local log_history = require("crisium.log-history")
     local canonical, stream, checks = {}, {}, 0
     local function add(number, block_hash)
-        stream[#stream + 1] = { blockNumber = string.format("0x%x", number), blockHash = block_hash, logIndex = "0x0" }
+        stream[#stream + 1] = {
+            address = "a",
+            blockNumber = string.format("0x%x", number),
+            blockHash = block_hash,
+            logIndex = "0x0",
+            removed = false,
+        }
         canonical[number] = block_hash
     end
     local chain = {
@@ -169,7 +238,15 @@ do
             fetches[#fetches + 1] = first_block .. "-" .. last_block
             assert(last_block - first_block < limit, "range too large")
             assert(not broken or broken < first_block or broken > last_block, "block unavailable")
-            return { { blockNumber = string.format("0x%x", last_block), blockHash = "b", logIndex = "0x0" } }
+            return {
+                {
+                    address = "a",
+                    blockNumber = string.format("0x%x", last_block),
+                    blockHash = "b",
+                    logIndex = "0x0",
+                    removed = false,
+                },
+            }
         end,
     }
     local history = log_history.new(chain)
@@ -535,6 +612,7 @@ do
                     blockNumber = string.format("0x%x", last_block),
                     blockHash = "b",
                     logIndex = "0x0",
+                    removed = false,
                 }
             end
             return result

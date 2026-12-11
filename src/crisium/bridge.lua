@@ -184,12 +184,12 @@ function methods:observe()
     while #addresses > 0 do
         local announced = {}
         local fetched_logs = history:get_logs_of(addresses, first_blocks)
+        if not fetched_logs then
+            return nil
+        end
         for _, address in ipairs(addresses) do
             fetched[address] = true
             local children, deletions = {}, {}
-            if not history:check(address, fetched_logs[address]) then
-                return nil
-            end
             for _, log in ipairs(fetched_logs[address]) do
                 logs[#logs + 1] = log
                 local event = decode(self, log)

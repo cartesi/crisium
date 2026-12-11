@@ -677,11 +677,12 @@ end
 -- still canonical.
 local seal_history = log_history.new(chain)
 
--- The consensus's seal of an epoch, or nil while it is open.
+-- The consensus's seal of an epoch, or nil while it is open. A log the node marked removed resets the
+-- history, and the seal is looked up again at the next call.
 local function get_seal(number)
     local head, hash = chain:head()
     seal_history:observe(head, hash)
-    for _, log in ipairs(seal_history:get_logs(consensus, first_block)) do
+    for _, log in ipairs(seal_history:get_logs(consensus, first_block) or {}) do
         local event = abi:event(log)
         if event and event.name == "EpochSealed" and eth.small(event.epochNumber) == number then
             return event
