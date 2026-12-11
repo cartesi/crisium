@@ -27,6 +27,8 @@ the crisium of machine-emulator v0.23.0.
 - Added the `--outputs-frontier` option, the frontier of the outputs a template already commits to
 - Added the `falling_behind_dispute` anomaly, reported when a commitment or a move takes longer than the budget of
   Dave's clocks
+- Added the `action_overdue` anomaly, reported by a sentinel when a join or a move of the honest commitment is still
+  missing past the budget of Dave's clocks since it became due
 
 ### Changed
 - Changed `--dave` to be optional when the ABIs of Dave's contracts are installed
@@ -41,6 +43,8 @@ the crisium of machine-emulator v0.23.0.
   delivered
 - Changed long computations to pause about every five seconds, so a long run in one epoch no longer stops crisium
   from observing the chain and advancing the other epochs' disputes
+- Changed `sentry_claim_missing` to be reported `--backlog-blocks` blocks plus one response budget after the seal
+  becomes final, instead of `--warning-blocks` blocks after staging, once per sentry
 - Changed the mcycle claim forests to store one hash per 2^8 periods instead of 2^4
 
 ### Removed

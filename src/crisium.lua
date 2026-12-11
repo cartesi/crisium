@@ -13,11 +13,12 @@
 --
 -- crisium runs as a sentinel by default, or as a validator with --mode=validator. A sentinel signs
 -- nothing and needs no keystore. It computes the honest claims and reports, as anomalies, what a
--- validator should have done and has not: deadline_near and missed_deadline for an action whose window
+-- validator should have done and has not: action_overdue for a join or a move still missing past the
+-- budget the tournament factory gives it, deadline_near and missed_deadline for an action whose window
 -- closes within --warning-blocks=N blocks (10 by default) or has closed, and stalled_action for an
 -- action without a window that has been due for that many blocks. It also reports sentry_claim_missing
--- when an unsettled epoch has been staged for that many observed blocks and a registered sentry has
--- not submitted a claim. A validator plays the dispute.
+-- when a registered sentry has not claimed an unsettled epoch --backlog-blocks blocks plus one response
+-- budget after the seal became final. A validator plays the dispute.
 --
 -- crisium --help describes every option.
 local cartesi = require("cartesi")
@@ -125,13 +126,13 @@ where options are:
 
   --warning-blocks=<number>
     report deadline_near for an action whose window closes within <number> blocks,
-    stalled_action for an action without a window that has been due for that many blocks,
-    and sentry_claim_missing when an unsettled epoch has been staged for that many observed
-    blocks without a claim from a registered sentry (default: 10).
+    and stalled_action for an action without a window that has been due for that many
+    blocks (default: 10).
 
   --backlog-blocks=<number>
     report falling_behind_inputs when crisium received an input <number> or more blocks ago and
-    has not yet run it (default: 64).
+    has not yet run it. a sentinel expects the root join and each registered sentry's claim
+    within <number> blocks plus one response budget after the seal becomes final (default: 64).
 
   --machine-cache-capacity=<number>
     the number of machines the player keeps at input boundaries in each epoch, from the

@@ -461,10 +461,11 @@ error, and continues.
 | `unjoined_claim` | A tournament's joining window closed without the player's commitment |
 | `conflicting_claim` | An observed `CommitmentJoined` differs from the locally computed commitment. Validators and sentinels report the tournament and both commitments, even if the local claim can no longer join. Reported once per join log per process; a replacement log after a reorg or a restart can report again |
 | `sentry_claim_mismatch` | A registered sentry's `SentryClaim` for this consensus and epoch differs from the locally computed final machine state. Validators and sentinels report the epoch, sentry address, and both hashes once per claim log per process, even if the local claim did not join. A replacement log after a reorg or a restart can report again |
-| `sentry_claim_missing` | A sentinel observes an unsettled epoch staged for at least `--warning-blocks` blocks and a registered sentry has not claimed. Reports the epoch, sentry ID and current address once per staging log and sentry ID per process. A replacement staging log after a reorg or a restart can report again |
+| `sentry_claim_missing` | A sentinel observes an unsettled epoch whose seal became final at least `--backlog-blocks` blocks plus one response budget of level 0 ago, and a registered sentry has not claimed. Reports the epoch, sentry ID and current address once per sentry ID per process. A restart can report again |
 | `staged_tournament_result_mismatch` | An observed `EpochStaged` has a machine-state hash or outputs Merkle root that differs from local execution. Reports the epoch and compared hashes once per staging log per process, including after restart, even if the local claim did not join. A replacement staging log after a reorg can report again |
 | `fee_ceiling` | A pending transaction reached the fee ceiling, and keeps its nonce |
 | `insufficient_funds` | The account cannot pay a transaction's value or its value plus gas at the fee cap |
+| `action_overdue` | A sentinel's expected join or move of the honest commitment is still missing past the budget Dave's clocks give it since it became due. Reports the action, its tournament, the block it became due and the budget, once per action |
 | `deadline_near` | A sentinel's expected action, such as the honest commitment's answer to a match, is still missing and its window ends within the warning blocks |
 | `missed_deadline` | A sentinel's expected action is still missing and its window closed |
 | `stalled_action` | A sentinel's expected action without a window, such as staging a won result, has been due for the warning blocks |
@@ -488,9 +489,22 @@ reporting uses the sentry registry and epoch voting bitmap at the observation's
 block hash, after the configured confirmation policy. Address rotation preserves
 the sentry ID and any vote already submitted under it. A late claim stops being
 missing, and settled epochs or deployments without sentries produce no missing
-claim reports. `--warning-blocks` is a monitoring threshold starting at
-`EpochStaged`, not a contract deadline for sentry claims. These reports do not
-submit sentry claims.
+claim reports. A sentry can claim from the seal, and an honest one claims soon
+after the seal is final, since its claim is built while the inputs arrive. A
+sentinel expects each claim within `--backlog-blocks` blocks plus one response
+budget of level 0 after the seal became final, which it takes as the seal's
+block plus the blocks between the tip and the finalized block. That is a
+monitoring threshold, not a contract deadline for sentry claims. These reports
+do not submit sentry claims.
+
+A sentinel also expects each join and move of the honest commitment within the
+budget Dave's clocks give it, read from the tournament factory. A move is due
+from the match event that calls for it and has the response budget of its
+level. An inner join is due from the inner tournament's creation, and first
+builds its commitment, so it has the commitment budget plus the response budget
+of its level. The root join is due once the seal is final and has the same
+budget as a sentry's claim. A join or a move still missing past its budget is
+reported as `action_overdue`, long before its window closes.
 
 ## Current limits
 

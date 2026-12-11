@@ -127,6 +127,20 @@ local function holds(self, address, root)
     return claim and claim.root == root and claim or nil
 end
 
+-- The block at which the epoch's seal became final: the seal's block plus the finality lag, the blocks between
+-- the tip and the finalized block. A validator that waits for finality computes its root claim from then on.
+local function get_final_seal_block(self)
+    local finalized, _, tip = self.chain:head("finalized")
+    return self.seal_block + tip - finalized
+end
+
+-- The blocks a validator has to submit its root claim, or a sentry its claim, once the seal is final. The claim
+-- is built while the inputs arrive, so what remains is to run the last inputs, which takes no more than the
+-- backlog blocks of a validator that keeps up, and to land the transaction, which takes one response budget.
+local function get_root_claim_budget(self)
+    return self.backlog_blocks + self.budgets[0].response
+end
+
 -- Sentry IDs retain their epoch votes across address rotations. Read both the
 -- bitmap and current registry at the same head as the observation's logs.
 local function missing_sentry_claims(self, hash)
@@ -262,10 +276,12 @@ function methods:observe()
             end
         end
     end
-    local sentry_warning_block, missing
-    if self.sentinel and staged and not settled then
-        sentry_warning_block = eth.small(staged.log.blockNumber) + self.warning_blocks
-        if head >= sentry_warning_block then
+    local final_seal_block, sentry_overdue_block, missing
+    if self.sentinel then
+        final_seal_block = get_final_seal_block(self)
+        sentry_overdue_block = final_seal_block + get_root_claim_budget(self)
+        -- The claims are read at the observed head, so they are overdue once it is past their budget
+        if not settled and head >= sentry_overdue_block then
             missing = missing_sentry_claims(self, hash)
         end
     end
@@ -295,7 +311,8 @@ function methods:observe()
         logs = logs,
         staged = staged,
         settled = settled,
-        sentry_warning_block = sentry_warning_block,
+        final_seal_block = final_seal_block,
+        sentry_overdue_block = sentry_overdue_block,
         missing_sentry_claims = missing,
     }
 end
@@ -1068,13 +1085,38 @@ function methods:report_once(subject, kind, fmt, ...)
     end
 end
 
+-- The moves a validator makes for the honest commitment as soon as a match calls for them
+local MOVE_KINDS = {
+    advanceMatch = true,
+    sealLeafMatch = true,
+    sealInnerMatchAndCreateInnerTournament = true,
+    winLeafMatch = true,
+}
+
+-- The block from which a validator should make a join or a move, and the blocks Dave's clocks give it to land,
+-- or nil for a job that has no budget. A move is due from the match event that calls for it and has the response
+-- budget of its level. An inner join is due from the inner tournament's creation, and first builds the
+-- commitment, which has the commitment budget. The root join is due once the seal is final.
+local function get_job_budget(self, job, snapshot)
+    local level_budgets = self.budgets[eth.small(job.context.descriptor.level)]
+    if MOVE_KINDS[job.kind] then
+        return eth.small(job.event.log.blockNumber), level_budgets.response
+    elseif job.kind == "joinTournament" and job.context.parent then
+        return eth.small(job.event.log.blockNumber), level_budgets.commitment + level_budgets.response
+    elseif job.kind == "joinTournament" then
+        return snapshot.final_seal_block, get_root_claim_budget(self)
+    end
+end
+
 -- A sentinel's pass. The jobs a validator would publish become expectations, since the honest commitment
--- must be defended and the epoch settled even when the sentinel signs nothing. A job with a window is
+-- must be defended and the epoch settled even when the sentinel signs nothing. A join or a move is reported
+-- as action_overdue once the observed head is past its budget since it became due. A job with a window is
 -- reported as deadline_near once the next block is within warning_blocks of its end, and as
--- missed_deadline once its window closed, while the events still call for it. A job without an end is
+-- missed_deadline once its window closed, while the events still call for it. A join leaves the jobs when its
+-- window closes, so update_claims reports that one. A job without an end is
 -- reported as stalled_action once it has been due for warning_blocks. Each job is reported once per kind.
--- Missing sentry claims are reported after warning_blocks observed blocks since staging, once per
--- staging log and sentry ID, while the epoch remains unsettled.
+-- Missing sentry claims are reported once the observed head is past the root claim's budget since the seal
+-- became final, once per sentry ID, while the epoch remains unsettled.
 -- The sentinel also returns the next block at which one of these could first apply, so a harness that
 -- mines ahead stops there. The epoch is finished once its settlement is irreversible under the retirement
 -- policy.
@@ -1094,8 +1136,34 @@ function methods:watch()
             next_block = math.min(next_block or block - 1, block - 1)
         end
     end
+    -- The tip at which the observed head reaches the given block. Confirmation tags have no fixed depth, so they
+    -- are revisited at the next tip.
+    local function wake_observed(block)
+        if snapshot.head < block then
+            local tip = type(self.observation_policy) == "number" and block + self.observation_policy
+                or snapshot.tip + 1
+            tip = math.max(tip, snapshot.tip + 1)
+            next_block = math.min(next_block or tip, tip)
+        end
+    end
     for _, job in ipairs(self:jobs(snapshot)) do
         local where = job.kind .. " at " .. job.context.address
+        local due_block, budget = get_job_budget(self, job, snapshot)
+        if due_block then
+            -- The jobs are those of the observed head, so an action is overdue once the head is past its budget
+            -- without it
+            if snapshot.head >= due_block + budget then
+                self:report_once(
+                    job.key,
+                    "action_overdue",
+                    "%s: due since block %d, past its budget of %d blocks",
+                    where,
+                    due_block,
+                    budget
+                )
+            end
+            wake_observed(due_block + budget)
+        end
         if job.last ~= math.maxinteger then
             if inclusion >= job.last then
                 self:report_once(job.key, "missed_deadline", "%s: its window closed at block %d", where, job.last)
@@ -1113,7 +1181,7 @@ function methods:watch()
     end
     for _, sentry in ipairs(snapshot.missing_sentry_claims or {}) do
         self:report_once(
-            event_key(snapshot.staged) .. ":sentry:" .. sentry.id,
+            "sentry:" .. sentry.id,
             "sentry_claim_missing",
             "at epoch %s: sentry %s (ID %d) has not submitted a claim",
             tostring(self.epoch),
@@ -1121,14 +1189,8 @@ function methods:watch()
             sentry.id
         )
     end
-    if snapshot.sentry_warning_block and snapshot.head < snapshot.sentry_warning_block then
-        -- Unlike job deadlines, this threshold is measured at the observed head.
-        -- Confirmation tags have no fixed depth, so revisit them at the next tip.
-        local tip = type(self.observation_policy) == "number"
-                and snapshot.sentry_warning_block + self.observation_policy
-            or snapshot.tip + 1
-        tip = math.max(tip, snapshot.tip + 1)
-        next_block = math.min(next_block or tip, tip)
+    if not snapshot.settled then
+        wake_observed(snapshot.sentry_overdue_block)
     end
     if settled_irreversibly(snapshot) then
         self.finished = true
@@ -1232,11 +1294,14 @@ function M.new_sentinel(args)
     assert(args.geometry, "missing factory geometry")
     assert(args.budgets, "missing factory budgets")
     assert(args.player and args.label, "missing player or label")
+    assert(args.seal_block, "missing seal block")
     local sentinel = new(args)
     sentinel.sentinel = true
     sentinel.tick = methods.watch
     sentinel.warning_blocks = args.warning_blocks or 10
     assert(math.type(sentinel.warning_blocks) == "integer" and sentinel.warning_blocks >= 0, "invalid warning blocks")
+    sentinel.backlog_blocks = args.backlog_blocks or 64
+    assert(math.type(sentinel.backlog_blocks) == "integer" and sentinel.backlog_blocks >= 0, "invalid backlog blocks")
     return sentinel
 end
 
