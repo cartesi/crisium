@@ -467,7 +467,7 @@ error, and continues.
 | `insufficient_funds` | The account cannot pay a transaction's value or its value plus gas at the fee cap |
 | `action_overdue` | A sentinel's expected join or move of the honest commitment is still missing past the budget Dave's clocks give it since it became due. Reports the action, its tournament, the block it became due and the budget, once per action |
 | `deadline_near` | A sentinel's expected action, such as the honest commitment's answer to a match, is still missing and its window ends within the warning blocks |
-| `missed_deadline` | A sentinel's expected action is still missing and its window closed |
+| `missed_deadline` | A sentinel's expected action is still missing and its window closed, including a join of the honest commitment whose window closed without it |
 | `stalled_action` | A sentinel's expected action without a window, such as staging a won result, has been due for the warning blocks |
 | `lost_match` | A match of the locally computed commitment was deleted with its opponent as the winner, or with both eliminated. Validators and sentinels report the tournament, commitment and outcome once per deletion log per process, even if the missed move's window closed between observations. A replacement deletion log after a reorg or a restart can report again |
 

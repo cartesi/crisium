@@ -60,6 +60,8 @@ the crisium of machine-emulator v0.23.0.
   was published
 - Fixed crisium missing the inputs added before the consensus existed, which epoch 0 takes, and the inputs a seal
   of 2^24 inputs leaves for the next epoch
+- Fixed a sentinel never reporting `missed_deadline` for a join of the honest commitment whose window closed. It
+  reported only `unjoined_claim`
 
 [Unreleased]: https://github.com/cartesi/crisium/compare/v0.1.0...HEAD
 [0.1.0]: https://github.com/cartesi/crisium/releases/tag/v0.1.0
