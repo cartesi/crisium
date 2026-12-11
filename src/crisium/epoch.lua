@@ -165,6 +165,27 @@ function methods:idle()
     return player.event_handler.idle(player)
 end
 
+-- The block from which an epoch's listener fetches its inputs. A seal takes every input added up to its block, up
+-- to the epoch's input limit, so the next epoch's inputs come from the previous seal's block on. Two kinds of epoch
+-- can have inputs before that block: epoch 0, whose seal in the consensus constructor takes the inputs added
+-- before the consensus existed, and an epoch after a seal that took the limit. Their first input is found by its
+-- index, from the InputBox's deployment block. Epoch 0 has no previous_seal and starts at the consensus deployment
+-- block, first_block.
+function M.get_first_input_block(chain, abi, input_box, app, input_box_block, first_block, previous_seal)
+    local index, start_block = 0, first_block
+    if previous_seal then
+        index, start_block = eth.small(previous_seal.inputIndexUpperBound), eth.small(previous_seal.log.blockNumber)
+        if index - eth.small(previous_seal.inputIndexLowerBound) < MAX_INPUTS_PER_EPOCH then
+            return start_block
+        end
+    end
+    local history = log_history.new(chain)
+    history:observe(start_block)
+    local logs = history:get_logs(input_box, input_box_block, abi:topics("InputAdded", app, index))
+    assert(history:check(input_box, logs), "the epoch's first input was reorganized")
+    return logs[1] and eth.small(logs[1].blockNumber) or start_block
+end
+
 function M.new(args)
     assert(args.chain and args.abi and args.app and args.input_box and args.consensus)
     assert(args.player and args.label and args.initial_hash)
@@ -199,7 +220,7 @@ function M.new(args)
         claim_staging_period = args.claim_staging_period,
         first_block = args.first_block,
         -- The InputBox is shared by every application, so only this application's inputs are fetched,
-        -- and only from the block that sealed the previous epoch on
+        -- and only from the block get_first_input_block gives
         first_input_block = args.first_input_block or args.first_block,
         topics = { [args.input_box] = args.abi:topics("InputAdded", args.app) },
         input_policy = input_policy,

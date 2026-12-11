@@ -109,7 +109,12 @@ arrive while it awaits settlement, so each epoch's inputs are executed before
 its seal arrives, and the seal only finalizes the claim.
 
 The epoch listener reads the `InputBox` and consensus logs through the block its
-input policy selects. For each `InputAdded` of the application, it requires
+input policy selects, from the previous seal's block, or the consensus
+deployment block for epoch zero. A seal takes the inputs added before it up to
+the epoch's input limit, so only two kinds of epoch can have inputs in earlier
+blocks: epoch zero, whose seal takes the inputs added before the consensus
+existed, and an epoch after a seal that took the limit. Their listener starts at
+the block of the epoch's first input instead, found by its index. For each `InputAdded` of the application, it requires
 consecutive global indices and calls the player's `input_added(index -
 input_begin, filename)` with the exact input bytes in a file the listener
 writes under `<state>/inputs/epoch-N/`, which lasts until the epoch is finished.

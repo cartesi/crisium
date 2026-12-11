@@ -888,7 +888,7 @@ local function accumulating(policy, first_input_block, input_directory)
             blockHash = "block" .. block,
             logIndex = string.format("0x%x", position),
             removed = false,
-            topics = { observed.name, observed.appContract },
+            topics = { observed.name, observed.appContract, observed.index },
             event = observed,
         }
         observed.log = item
@@ -931,6 +931,33 @@ do
         return false
     end
     assert(not pcall(session.poll, session), "changed stable seal was accepted")
+end
+-- An epoch's listener starts at the previous seal's block, or at the consensus deployment for epoch 0, unless
+-- inputs of the epoch can come before it. It then starts at the block of the epoch's first input, found by its
+-- index between the InputBox deployment and that block.
+do
+    local session, _, append, input_event = accumulating()
+    local chain, abi = session.chain, session.abi
+    local function get_first_input_block(input_box_block, first_block, previous_seal)
+        return epoch.get_first_input_block(chain, abi, "inputbox", "app", input_box_block, first_block, previous_seal)
+    end
+    local limit = 1 << 24
+    -- Inputs 0 and 1 are in blocks 1 and 4, and inputs limit and limit + 1 in blocks 5 and 6
+    for _, index in ipairs({ 0, 1, limit, limit + 1 }) do
+        append("inputbox", 0, input_event(index))
+        chain.polled = true
+    end
+    assert(get_first_input_block(1, 4) == 1, "epoch 0 missed an input added before the consensus")
+    assert(get_first_input_block(2, 4) == 4, "epoch 0 did not start at the consensus deployment")
+    local full_seal = { inputIndexLowerBound = 0, inputIndexUpperBound = limit, log = { blockNumber = "0x6" } }
+    assert(get_first_input_block(1, 4, full_seal) == 5, "an epoch after a full seal missed an input before it")
+    local logs = chain.logs
+    function chain.logs()
+        error("the logs were fetched after a seal below the limit", 0)
+    end
+    local partial_seal = { inputIndexLowerBound = 1, inputIndexUpperBound = limit, log = { blockNumber = "0x6" } }
+    assert(get_first_input_block(1, 4, partial_seal) == 6, "an epoch after a seal below the limit did not start at it")
+    chain.logs = logs
 end
 -- A numeric input policy moves the head back when the tip moves back. Inputs already applied past the head
 -- are checked again once the head reaches them, while one missing at or below the head is a changed history.
