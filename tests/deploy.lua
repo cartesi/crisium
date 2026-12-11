@@ -46,7 +46,10 @@ function M.deploy(chain, initial_hash)
         encoded_hash == cartesi.tohex(cartesi.UARCH_PRISTINE_STATE_HASH),
         "emulator and Solidity pristine uarch hashes differ"
     )
-    local provider = deploy("CanonicalTournamentParametersProvider", nil, "(uint64,uint64,uint64)", { 1000, 10000, 2 })
+    -- One-second blocks, 10000 seconds of censorship and 10 seconds for an action to land. Dave's clocks
+    -- assume every honest action lands within that response budget of 10 blocks, so it covers the players'
+    -- dispute depth of 4 blocks and the block that includes the action.
+    local provider = deploy("CanonicalTournamentParametersProvider", nil, "(uint64,uint64,uint64)", { 1000, 10000, 10 })
     local factory =
         deploy("MultiLevelTournamentFactory", nil, "(address,address,address)", { implementation, provider, stf })
     local input_box = deploy("InputBox", rollups_out)
