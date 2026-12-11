@@ -539,6 +539,7 @@ local input_box = call(consensus, "getInputBox", "(address)"):lower()
 assert(call(consensus, "getApplicationContract", "(address)"):lower() == app, "consensus serves another application")
 local factory = call(consensus, "getTournamentFactory", "(address)"):lower()
 local first_block = eth.small(call(consensus, "getDeploymentBlockNumber", "(uint256)"))
+local input_box_block = eth.small(call(input_box, "getDeploymentBlockNumber", "(uint256)"))
 local staging_period = eth.small(call(consensus, "getClaimStagingPeriod", "(uint256)"))
 local state_transition = call(factory, "stateTransition", "(address)"):lower()
 assert(
@@ -746,8 +747,15 @@ local function open_epochs()
             input_policy = cmdline.input_policy,
             dispute_policy = cmdline.dispute_policy,
             first_block = first_block,
-            -- An input logged in the previous seal's block can still belong to this epoch
-            first_input_block = previous_seal and eth.small(previous_seal.log.blockNumber) or first_block,
+            first_input_block = epoch.get_first_input_block(
+                chain,
+                abi,
+                input_box,
+                app,
+                input_box_block,
+                first_block,
+                previous_seal
+            ),
         })
         epochs[#epochs + 1] = { listener = listener }
         next_epoch = next_epoch + 1

@@ -54,6 +54,8 @@ the crisium of machine-emulator v0.23.0.
 - Fixed crisium stopping when the tip moves back under a numeric `--input-policy` past an input it already delivered
 - Fixed a transaction being discarded whenever a block arrived while it was signed, so that with fast blocks nothing
   was published
+- Fixed crisium missing the inputs added before the consensus existed, which epoch 0 takes, and the inputs a seal
+  of 2^24 inputs leaves for the next epoch
 
 [Unreleased]: https://github.com/cartesi/crisium/compare/v0.1.0...HEAD
 [0.1.0]: https://github.com/cartesi/crisium/releases/tag/v0.1.0
