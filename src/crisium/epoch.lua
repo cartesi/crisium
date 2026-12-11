@@ -31,7 +31,7 @@ function methods:poll()
     local logs = {}
     for _, address in ipairs({ self.input_box, self.consensus }) do
         local address_logs = history:get_logs(address, self.first_input_block, self.topics[address])
-        if not history:check(address, address_logs) then
+        if not address_logs then
             return nil
         end
         table.move(address_logs, 1, #address_logs, #logs + 1, logs)
@@ -182,8 +182,10 @@ function M.get_first_input_block(chain, abi, input_box, app, input_box_block, fi
     end
     local history = log_history.new(chain)
     history:observe(start_block)
-    local logs = history:get_logs(input_box, input_box_block, abi:topics("InputAdded", app, index))
-    assert(history:check(input_box, logs), "the epoch's first input was reorganized")
+    local logs = assert(
+        history:get_logs(input_box, input_box_block, abi:topics("InputAdded", app, index)),
+        "the epoch's first input was reorganized"
+    )
     return logs[1] and eth.small(logs[1].blockNumber) or start_block
 end
 

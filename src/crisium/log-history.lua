@@ -82,7 +82,9 @@ local MAX_ADDRESSES_PER_REQUEST = 128
 -- Providers limit the block range or log count of a request in different ways, so the first page
 -- is the whole range. A failed request halves the page and a successful one doubles it. A failure
 -- on a single block splits the addresses, and on a single address it is raised. Each page is
--- recorded as it arrives, so a failure keeps the pages already fetched.
+-- recorded as it arrives, so a failure keeps the pages already fetched. Each log is checked once, as
+-- it arrives, since the history never changes a log it keeps and drops those past a lower head.
+-- Returns false, after forgetting everything, when the node marked a log removed.
 local try_logs = util.protect(function(chain, ...)
     return chain:logs(...)
 end)
@@ -99,9 +101,13 @@ local function fetch(self, addresses, fetched, topics)
         if result then
             for _, log in ipairs(result) do
                 assert(is_quantity(log.blockNumber) and is_quantity(log.logIndex), "log position is not a quantity")
-                -- A log of a single address is its own, and the caller checks it
-                local logs = #addresses == 1 and requested[addresses[1]]
-                    or assert(requested[log.address], "log of an address that was not requested")
+                local logs = assert(requested[log.address], "log of an address that was not requested")
+                assert(type(log.removed) == "boolean", "invalid log")
+                if log.removed then
+                    self:reset()
+                    return false
+                end
+                assert(eth.small(log.blockNumber) <= self.head, "log is past the observation head")
                 logs[#logs + 1] = log
                 self.blocks[eth.small(log.blockNumber)] = log.blockHash
             end
@@ -113,19 +119,20 @@ local function fetch(self, addresses, fetched, topics)
             page = page // 2
         elseif #addresses > 1 then
             local half = #addresses // 2
-            fetch(self, table.move(addresses, 1, half, 1, {}), fetched, topics)
-            fetch(self, table.move(addresses, half + 1, #addresses, 1, {}), fetched, topics)
-            return
+            return fetch(self, table.move(addresses, 1, half, 1, {}), fetched, topics)
+                and fetch(self, table.move(addresses, half + 1, #addresses, 1, {}), fetched, topics)
         else
             error(err, 0)
         end
     end
+    return true
 end
 
 -- The logs of each address up to the observation head, by address. An address seen for the first
 -- time is fetched from its block in first_blocks (block zero when absent). When given, topics
 -- selects the logs, and an address must be fetched with the same topics every time. Addresses
--- fetched up to the same block share requests.
+-- fetched up to the same block share requests. Returns nil, after forgetting everything, when the
+-- node marked a log removed.
 function methods:get_logs_of(addresses, first_blocks, topics)
     local result, groups, starts = {}, {}, {}
     for _, address in ipairs(addresses) do
@@ -143,12 +150,10 @@ function methods:get_logs_of(addresses, first_blocks, topics)
     for _, fetched in ipairs(starts) do
         local group = groups[fetched]
         for first = 1, #group, MAX_ADDRESSES_PER_REQUEST do
-            fetch(
-                self,
-                table.move(group, first, math.min(first + MAX_ADDRESSES_PER_REQUEST - 1, #group), 1, {}),
-                fetched,
-                topics
-            )
+            local batch = table.move(group, first, math.min(first + MAX_ADDRESSES_PER_REQUEST - 1, #group), 1, {})
+            if not fetch(self, batch, fetched, topics) then
+                return nil
+            end
         end
     end
     for _, address in ipairs(addresses) do
@@ -159,7 +164,8 @@ end
 
 -- The logs of an address up to the observation head, as get_logs_of fetches them.
 function methods:get_logs(address, first_block, topics)
-    return self:get_logs_of({ address }, { [address] = first_block }, topics)[address]
+    local logs = self:get_logs_of({ address }, { [address] = first_block }, topics)
+    return logs and logs[address]
 end
 
 -- The position of a log in the chain, which identifies it.
@@ -178,20 +184,6 @@ function M.less(a, b)
         return quantity_less(a.blockNumber, b.blockNumber)
     end
     return quantity_less(a.logIndex, b.logIndex)
-end
-
--- Checks the logs of an address against the observation head. Returns false, after forgetting
--- everything, when the node marked one of them removed.
-function methods:check(address, logs)
-    for _, log in ipairs(logs) do
-        assert(log.address == address and type(log.removed) == "boolean", "invalid log")
-        if log.removed then
-            self:reset()
-            return false
-        end
-        assert(eth.small(log.blockNumber) <= self.head, "log is past the observation head")
-    end
-    return true
 end
 
 -- Sorts checked logs into chain order. Returns nil, after forgetting everything, when the observation
