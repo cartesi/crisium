@@ -27,7 +27,7 @@ local test_restart = os.getenv("PRT_TEST_RESTART") == "yes"
 local test_sentinel = os.getenv("PRT_TEST_SENTINEL") or "no"
 local sentinel_drills = {
     no = {},
-    ["stop-honest"] = { "deadline_near", "missed_deadline" },
+    ["stop-honest"] = { "action_overdue", "deadline_near", "missed_deadline" },
     ["stop-cleanup"] = { "stalled_action" },
 }
 local expected_reports = assert(sentinel_drills[test_sentinel], "unknown sentinel drill: " .. test_sentinel)

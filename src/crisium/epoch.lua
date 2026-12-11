@@ -126,6 +126,7 @@ function methods:poll()
                 -- A settlement observed through the input policy is as irreversible as the inputs
                 retirement_policy = self.input_policy,
                 warning_blocks = self.warning_blocks,
+                backlog_blocks = self.backlog_blocks,
             })
         end
         self.applied[i] = log_history.key(log)

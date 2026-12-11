@@ -1172,7 +1172,8 @@ for _, submitter in ipairs({ "alice", "bob" }) do
     assert(retiring.finished, "an irreversible settlement did not finish the epoch")
 end
 -- A sentinel reports a job whose window is about to close or has closed, and a job without a window that
--- stays due, once each.
+-- stays due, once each. A move is also reported once its response budget has passed since the match called
+-- for it.
 do
     local reports = {}
     local sentinel = bridge.new_sentinel({
@@ -1190,13 +1191,14 @@ do
         },
         label = "sentinel",
         warning_blocks = 3,
+        seal_block = 0,
     })
     -- The sentinel holds the honest commitment, which must answer the match before block 10
     sentinel.claims = { root = { root = "one" } }
     local root = {
         address = "root",
         creation = { log = { blockHash = "block0", logIndex = "0x0" } },
-        descriptor = { height = geometry.mcycle_height, kind = 1, startInstant = 0, allowance = 1 },
+        descriptor = { level = 0, height = geometry.mcycle_height, kind = 1, startInstant = 0, allowance = 1 },
         joined = {},
         standing = { matchCount = 1 },
     }
@@ -1208,7 +1210,7 @@ do
         two = "two",
         responderDeadline = 10,
         eliminableAt = 15,
-        log = { blockHash = "block1", logIndex = "0x0" },
+        log = { blockHash = "block1", blockNumber = "0x1", logIndex = "0x0" },
     }
     local view = {
         ready = true,
@@ -1218,6 +1220,8 @@ do
         matches = { ["root:match"] = match },
         deleted = {},
         recovered = {},
+        -- No sentry claim is missing, and none can become overdue later
+        sentry_overdue_block = 0,
     }
     function sentinel.refresh()
         return view
@@ -1229,14 +1233,93 @@ do
         [9] = { "missed_deadline advanceMatch at root: its window closed at block 10" },
         [16] = {},
         [17] = { "stalled_action eliminateMatchByTimeout at root: due since block 15" },
+        -- The move is overdue once the observed head, 4 blocks behind the tip, reaches block 1 + 100
+        [104] = {},
+        [105] = { "action_overdue advanceMatch at root: due since block 1, past its budget of 100 blocks" },
     }
     -- The sentinel asks to observe the next block at which a report could first apply
-    local next_blocks = { [5] = 6, [6] = 9, [7] = 9, [9] = 17, [16] = 17, [17] = nil }
-    for _, tip in ipairs({ 5, 6, 7, 9, 16, 17 }) do
-        view.tip = tip
+    local next_blocks = { [5] = 6, [6] = 9, [7] = 9, [9] = 17, [16] = 17, [17] = 105, [104] = 105, [105] = nil }
+    for _, tip in ipairs({ 5, 6, 7, 9, 16, 17, 104, 105 }) do
+        view.tip, view.head = tip, tip - 4
         local first = #reports + 1
         local _, published, next_block = sentinel:watch()
         assert(not published, "a sentinel published")
+        assert(next_block == next_blocks[tip], "unexpected sentinel next block at tip " .. tip)
+        assert(
+            table.concat(reports, "\n", first) == table.concat(expected_reports[tip], "\n"),
+            "unexpected sentinel reports at tip " .. tip
+        )
+    end
+end
+-- A sentinel reports a missing root join once the backlog blocks and the response budget of level 0 have passed
+-- since the seal became final, and a missing inner join once the commitment and response budgets of its level
+-- have passed since the inner tournament was created. Each is reported once.
+do
+    local reports = {}
+    local sentinel = bridge.new_sentinel({
+        geometry = geometry,
+        budgets = { [0] = { commitment = 50, response = 5 }, [1] = { commitment = 40, response = 3 } },
+        chain = {},
+        abi = {},
+        root = "root",
+        factory = "factory",
+        consensus = "consensus",
+        player = {
+            report_anomaly = function(_, kind, fmt, ...)
+                reports[#reports + 1] = kind .. " " .. string.format(fmt, ...)
+            end,
+        },
+        label = "sentinel",
+        cleanup = false,
+        seal_block = 12,
+        backlog_blocks = 8,
+    })
+    -- The sentinel holds the honest commitment of the root and of the inner tournament its match created
+    sentinel.claims = { root = { root = "one" }, inner = { root = "inner one" } }
+    local root = {
+        address = "root",
+        creation = { log = { blockHash = "block12", blockNumber = "0xc", logIndex = "0x0" } },
+        descriptor = { level = 0, startInstant = 12, allowance = 1000 },
+        joined = {},
+    }
+    local inner = {
+        address = "inner",
+        parent = "root",
+        parent_match = "root:match",
+        creation = { one = "one", two = "two", log = { blockHash = "block15", blockNumber = "0xf", logIndex = "0x0" } },
+        descriptor = { level = 1, startInstant = 15, allowance = 1000 },
+        joined = {},
+    }
+    local view = {
+        ready = true,
+        order = { root, inner },
+        contexts = { root = root, inner = inner },
+        events = {},
+        matches = {},
+        deleted = {},
+        recovered = {},
+        -- The seal at block 12 became final at block 20, which makes the sentries' claims overdue at block 33
+        final_seal_block = 20,
+        sentry_overdue_block = 33,
+    }
+    function sentinel.refresh()
+        return view
+    end
+    -- Each join is overdue once the observed head, 4 blocks behind the tip, reaches its due block plus its budget
+    local expected_reports = {
+        [20] = {},
+        [36] = {},
+        [37] = { "action_overdue joinTournament at root: due since block 20, past its budget of 13 blocks" },
+        [61] = {},
+        [62] = { "action_overdue joinTournament at inner: due since block 15, past its budget of 43 blocks" },
+        [63] = {},
+    }
+    -- After the reports, the next is deadline_near, once the root join's window closes within 10 blocks of 1002
+    local next_blocks = { [20] = 37, [36] = 37, [37] = 62, [61] = 62, [62] = 1001, [63] = 1001 }
+    for _, tip in ipairs({ 20, 36, 37, 61, 62, 63 }) do
+        view.tip, view.head = tip, tip - 4
+        local first = #reports + 1
+        local _, _, next_block = sentinel:watch()
         assert(next_block == next_blocks[tip], "unexpected sentinel next block at tip " .. tip)
         assert(
             table.concat(reports, "\n", first) == table.concat(expected_reports[tip], "\n"),
@@ -1795,6 +1878,8 @@ do
             matches = {},
             deleted = {},
             recovered = {},
+            -- The sentries' claims became overdue long ago
+            sentry_overdue_block = 0,
         }
     end
     local function new_client(sentinel)
@@ -1823,6 +1908,7 @@ do
             signer = not sentinel and { address = "alice" } or nil,
             label = "restarted",
             transactions = not sentinel and {} or nil,
+            seal_block = 0,
         })
     end
     local client = new_client()
@@ -2703,15 +2789,23 @@ end
 
 -- Missing sentry claims use the registry and epoch bitmap at the observed block,
 -- including votes made before address rotation. Nothing is reported from partial reads.
+-- The claims are overdue once the backlog blocks and the response budget of level 0
+-- have passed since the seal became final, whether or not the epoch is staged.
 do
     local monitored_epoch = evmu.bint(1) << 80
     local addresses = { "0x" .. string.rep("11", 20), "0x" .. string.rep("22", 20) }
     local replacement = "0x" .. string.rep("33", 20)
-    local state = { head = 12, tip = 16, branch = "", votes = {}, addresses = { table.unpack(addresses) }, calls = 0 }
-    local function new_monitor(policy, warning)
+    -- The finalized block is lag blocks behind the tip
+    local state =
+        { head = 12, tip = 16, lag = 14, branch = "", votes = {}, addresses = { table.unpack(addresses) }, calls = 0 }
+    local function new_monitor(backlog)
         local anomalies = {}
         local chain = {
-            head = function()
+            head = function(_, policy)
+                if policy == "finalized" then
+                    local finalized = state.tip - state.lag
+                    return finalized, "block" .. finalized .. state.branch, state.tip, "tip"
+                end
                 return state.head, "block" .. state.head .. state.branch, state.tip, "tip"
             end,
             is_canonical = function(_, number, block_hash)
@@ -2788,7 +2882,7 @@ do
         }
         local monitor = bridge.new_sentinel({
             geometry = geometry,
-            budgets = budgets,
+            budgets = { [0] = { commitment = 5, response = 1 }, [1] = { commitment = 5, response = 1 } },
             chain = chain,
             abi = {
                 event = function(_, item)
@@ -2803,8 +2897,9 @@ do
             consensus = "consensus",
             epoch = monitored_epoch,
             initial_hash = hash,
-            observation_policy = policy or 4,
-            warning_blocks = warning or 3,
+            seal_block = 1,
+            seal_hash = "block1",
+            backlog_blocks = backlog or 2,
             label = "sentinel",
             player = {
                 report_anomaly = function(_, kind, fmt, ...)
@@ -2823,11 +2918,13 @@ do
     end
     local monitor, anomalies = new_monitor()
     local _, _, next_block = monitor:watch()
+    -- The seal at block 1 became final at block 15, so the claims are overdue once the observed head, 4 blocks
+    -- behind the tip, reaches block 15 + 2 + 1
     assert(
-        next_block == 17 and #anomalies == 0 and state.calls == 0,
-        "the tip triggered a warning before the observed head reached the threshold"
+        next_block == 22 and #anomalies == 0 and state.calls == 0,
+        "the claims were read before the observed head reached the overdue block"
     )
-    state.head, state.tip = 13, 17
+    state.head, state.tip = 18, 22
     monitor:watch()
     assert(#anomalies == 2, "missing claims were not reported at the threshold")
     for id, anomaly in ipairs(anomalies) do
@@ -2859,18 +2956,19 @@ do
     local rotated, rotated_reports = new_monitor()
     rotated:watch()
     assert(#rotated_reports == 0, "rotation discarded a vote made under the old address")
-    state.votes, state.branch = {}, "replacement"
+    state.votes = {}
     monitor:watch()
-    assert(#anomalies == 4, "a replacement staging log did not report again")
-    state.head, state.tip, state.settled = 14, 18, true
+    assert(#anomalies == 2, "a sentry's missing claim was reported twice")
+    state.head, state.tip, state.settled = 18, 22, true
     state.calls = 0
     local settled, settled_reports = new_monitor()
     settled:watch()
     assert(#settled_reports == 0 and state.calls == 0, "settled epochs still expected sentry claims")
     state.settled, state.unstaged = false, true
-    new_monitor():watch()
-    assert(state.calls == 0, "an unstaged epoch expected sentry claims")
-    state.unstaged, state.addresses = false, {}
+    local unstaged, unstaged_reports = new_monitor()
+    unstaged:watch()
+    assert(#unstaged_reports == 2, "an unstaged epoch did not expect sentry claims")
+    state.unstaged, state.addresses, state.calls = false, {}, 0
     local empty, empty_reports = new_monitor()
     empty:watch()
     assert(#empty_reports == 0 and state.calls == 1, "an empty registry produced missing claims")
@@ -2891,17 +2989,19 @@ do
     state.reorg_during_read = false
     reorganized:watch()
     assert(#reorg_reports == 2, "a rejected observation prevented reporting after recovery")
-    state.head, state.tip = 12, 40
-    local tagged = new_monitor("finalized")
-    local _, _, tagged_next = tagged:watch()
-    assert(tagged_next == 41, "a finalized observation did not wait for the next tip")
-    local delayed = new_monitor()
-    local _, _, delayed_next = delayed:watch()
-    assert(delayed_next == 41, "a delayed observation scheduled a past tip")
-    state.head, state.tip = 10, 14
-    local immediate, immediate_reports = new_monitor(4, 0)
+    -- Before the seal is final, the claims are due from the seal's block plus the current finality lag
+    state.head, state.tip, state.lag, state.calls = 12, 16, 30, 0
+    local unfinal, unfinal_reports = new_monitor()
+    local _, _, unfinal_next = unfinal:watch()
+    assert(
+        unfinal_next == 38 and #unfinal_reports == 0 and state.calls == 0,
+        "claims were expected before the seal was final"
+    )
+    state.lag = 14
+    local immediate, immediate_reports = new_monitor(0)
+    state.head, state.tip = 16, 20
     immediate:watch()
-    assert(#immediate_reports == 2, "zero warning blocks did not report at staging")
+    assert(#immediate_reports == 2, "zero backlog blocks did not report one response budget after finality")
 end
 
 print("PRT bridge encoding, scheduling, input streaming, and process-boundary tests passed.")

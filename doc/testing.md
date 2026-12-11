@@ -123,8 +123,8 @@ conflicting claim, or it tested nothing.
 With `PRT_TEST_SENTINEL` set to a drill, the honest side fails on purpose, and
 the run succeeds as soon as the sentinel reports the drill's anomalies. With
 `stop-honest`, the harness stops the honest player and its supervisor for good
-at epoch one's first bisection, and the sentinel must report `deadline_near` and
-`missed_deadline`. This drill needs the adversaries of disputes mode. With
+at epoch one's first bisection, and the sentinel must report `action_overdue`,
+`deadline_near` and `missed_deadline`. This drill needs the adversaries of disputes mode. With
 `stop-cleanup`, the honest player runs without cleanup, so nobody accepts a
 staged result, and the sentinel must report `stalled_action`.
 
