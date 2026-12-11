@@ -389,7 +389,7 @@ do
         "--cleanup=no",
         "--input-policy=finalized",
         "--dispute-policy=4",
-        "--status-file=status",
+        "--status-socket=status",
         "--ws=ws://localhost",
         "--poll-interval=0.25",
         "--bump-blocks=3",

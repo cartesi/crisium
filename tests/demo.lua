@@ -128,12 +128,14 @@ local function read_pid(player)
     local path = "players/" .. player.label .. "/pid"
     return fs.exists(path) and fs.read_file(path):gsub("%s+$", "") or nil
 end
--- Statuses are progress reports, not run artifacts, so they live in the container's own
--- filesystem, where replacing one by a rename is atomic for its readers.
-local status_directory = fs.create_temporary_directory(os.getenv("TMPDIR") or "/tmp", "cartesi-prt-")
-local function get_status_path(player)
-    return status_directory .. "/" .. player.label .. ".json"
-end
+-- Every player connects to the demo's Unix-domain socket, names itself, and sends its status after every
+-- pass. Statuses are progress reports, not run artifacts, so the socket lives in the container's own
+-- filesystem.
+local status_path = fs.create_temporary_directory(os.getenv("TMPDIR") or "/tmp", "cartesi-prt-") .. "/status"
+local status_server = assert(require("socket.unix").stream())
+assert(status_server:bind(status_path))
+assert(status_server:listen(#players))
+status_server:settimeout(0)
 fs.create_directory("players")
 for index, player in ipairs(players) do
     local directory = "players/" .. player.label
@@ -153,7 +155,7 @@ for index, player in ipairs(players) do
         "--cleanup=" .. (player.cleanup or "yes"),
         "--input-policy=" .. tostring(input_policy),
         "--dispute-policy=" .. tostring(dispute_policy),
-        "--status-file=" .. get_status_path(player),
+        "--status-socket=" .. status_path,
         "--ws=" .. rpc_url:gsub("^http", "ws"),
     }
     if player.mode ~= "sentinel" then
@@ -187,60 +189,89 @@ for index, player in ipairs(players) do
     supervisors[#supervisors + 1] = supervisor:gsub("%s+$", "")
 end
 
-local function read_status(player)
-    local path = get_status_path(player)
-    if not fs.exists(path) then
-        return nil
+-- The connection of each running player, the player of each connection, and the last status each running
+-- player sent. A player is relaunched only if it exits, which closes its connection and fails the run, so
+-- the demo drops a connection itself before it kills that player.
+local connections, connection_labels, statuses_by_label, stopped = {}, {}, {}, {}
+local function drop_connection(label)
+    local connection = connections[label]
+    if connection then
+        connection:close()
+        connections[label], connection_labels[connection], statuses_by_label[label] = nil, nil, nil
     end
-    local status, _, err = json.decode(fs.read_file(path))
-    return assert(status, err)
 end
 
--- Waits until every player has passed over the current tip without publishing. It returns their
--- statuses and the earliest block any of them needs. It reads only the statuses until they agree
--- on a tip, then asks the node whether that tip is still current. A player is relaunched only if
--- it exits, which fails the run.
-local pids, killed, stopped = {}, {}, {}
-local function await_players()
-    while true do
-        local tip_hash
-        local statuses, next_block = {}, nil
-        for _, player in ipairs(players) do
-            if stopped[player.label] then
-                goto continue
+-- Lines arrive whole, since each player sends each of them at once
+local STATUS_LINE_TIMEOUT = 10
+
+-- Accepts new connections and reads the lines that arrive within the timeout. The first line of a
+-- connection names its player, and each later line is that player's latest status.
+local function receive_statuses(timeout)
+    local sockets = { status_server }
+    for connection in pairs(connection_labels) do
+        sockets[#sockets + 1] = connection
+    end
+    for _, ready in ipairs((socket.select(sockets, nil, timeout))) do
+        if ready == status_server then
+            local connection = status_server:accept()
+            if connection then
+                connection:settimeout(STATUS_LINE_TIMEOUT)
+                connection_labels[connection] = false
             end
-            local pid = read_pid(player)
-            -- A player killed on purpose counts as absent until its supervisor relaunches it.
-            if pid == killed[player.label] then
-                pid = nil
+        else
+            local line, err = ready:receive("*l")
+            local label = connection_labels[ready]
+            assert(line or err == "closed", "status read failed: " .. tostring(err))
+            assert(line, tostring(label or "a player") .. " exited; see players/" .. tostring(label) .. "/log.txt")
+            local message = assert(json.decode(line))
+            if not label then
+                label = message.label
+                assert(not connections[label], label .. " connected twice")
+                connections[label], connection_labels[ready] = ready, label
+            else
+                assert(not message.terminal, label .. ": " .. tostring(message.terminal))
+                statuses_by_label[label] = message
             end
-            pids[player.label] = pids[player.label] or pid
-            assert(
-                not pid or pid == pids[player.label],
-                player.label .. " exited; see players/" .. player.label .. "/log.txt"
-            )
-            local status = pid and read_status(player)
-            tip_hash = tip_hash or (status and status.tip_hash)
-            if not status or status.tip_hash ~= tip_hash or status.published or status.retry then
-                statuses = nil
-                break
-            end
-            assert(not status.terminal, player.label .. ": " .. tostring(status.terminal))
-            statuses[player.label] = status
-            if status.next_block then
-                next_block = math.min(next_block or status.next_block, status.next_block)
-            end
-            ::continue::
         end
-        if statuses and select(2, chain:head()) == tip_hash then
+    end
+end
+
+-- Only the demo mines, so the tip stays put while it waits
+local STATUS_TIMEOUT = 600
+
+-- Waits until every player has passed over the current tip without publishing. It returns their
+-- statuses and the earliest block any of them needs. It fails when a player exits, or when some player
+-- has not passed the tip within the timeout.
+local function await_players()
+    local _, tip_hash = chain:head()
+    local deadline = socket.gettime() + STATUS_TIMEOUT
+    while true do
+        local statuses, next_block, waiting = {}, nil, {}
+        for _, player in ipairs(players) do
+            if not stopped[player.label] then
+                local status = statuses_by_label[player.label]
+                if not status or status.tip_hash ~= tip_hash or status.published or status.retry then
+                    waiting[#waiting + 1] = player.label
+                else
+                    statuses[player.label] = status
+                    if status.next_block then
+                        next_block = math.min(next_block or status.next_block, status.next_block)
+                    end
+                end
+            end
+        end
+        if #waiting == 0 then
             return statuses, next_block
         end
-        socket.sleep(0.02)
+        local remaining = deadline - socket.gettime()
+        assert(remaining > 0, "no pass over " .. tip_hash .. " from " .. table.concat(waiting, ", "))
+        receive_statuses(remaining)
     end
 end
 
 -- With PRT_TEST_RESTART=yes, the honest player is killed once at each restart point, as a crash would
--- end it. Its last status is removed, so the orchestrator waits for its relaunched process to pass.
+-- end it. Its connection and last status are dropped, so the orchestrator waits for its relaunched process
+-- to connect and pass.
 local restarts = {}
 local function restart_honest(point)
     if not test_restart or restarts[point] then
@@ -248,11 +279,9 @@ local function restart_honest(point)
     end
     local honest = players[1]
     local pid = assert(read_pid(honest), "the honest player has no process")
+    drop_connection(honest.label)
     command.run({ "kill", "-9", pid })
-    killed[honest.label], pids[honest.label], restarts[point] = pid, nil, true
-    if fs.exists(get_status_path(honest)) then
-        fs.remove_file(get_status_path(honest))
-    end
+    restarts[point] = true
     io.stderr:write("Killed the honest player ", point, ".\n")
     return true
 end
@@ -266,6 +295,7 @@ local function stop_honest()
     if test_sentinel ~= "stop-honest" or stopped[honest.label] then
         return
     end
+    drop_connection(honest.label)
     try_kill(supervisors[1])
     local pid = read_pid(honest)
     if pid then

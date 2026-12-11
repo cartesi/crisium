@@ -144,8 +144,9 @@ where options are:
     message, instead of printing each anomaly to stderr. the function runs inside crisium's
     pass, so it must return quickly.
 
-  --status-file=<file>
-    write the player's status to <file> after every pass.
+  --status-socket=<file>
+    connect to the Unix-domain socket at <file>, send the player's label, and send its
+    status after every pass, each as one line of JSON. tests use it to wait for the players.
 
   --ws=<url>
     the node's WebSocket endpoint, which pushes new block headers.
@@ -419,9 +420,9 @@ local options = {
         "string",
     },
     {
-        "--status-file=",
+        "--status-socket=",
         function(_, _, value)
-            cmdline.status_file = value
+            cmdline.status_socket = value
         end,
         "file",
     },
@@ -801,12 +802,19 @@ local function pass(listener, tip)
     return result
 end
 
--- The status replaces the previous one whole, so a reader never sees a partial status.
-local function store_status(status)
-    if cmdline.status_file then
-        local temporary = cmdline.status_file .. ".tmp"
-        fs.write_file(json.encode(status), temporary)
-        assert(os.rename(temporary, cmdline.status_file))
+-- The connection to the test harness. Its first line names the player, so the harness knows whose statuses
+-- follow, and a closed connection tells it the player exited.
+local status_connection
+if cmdline.status_socket then
+    status_connection = assert(require("socket.unix").stream())
+    assert(status_connection:connect(cmdline.status_socket))
+    assert(status_connection:send(json.encode({ label = label }) .. "\n"))
+end
+
+-- Each status is one line, so the harness reads them whole and in order.
+local function send_status(status)
+    if status_connection then
+        assert(status_connection:send(json.encode(status) .. "\n"))
     end
 end
 
@@ -884,9 +892,9 @@ local function take_turn(followed, tip, tip_hash)
 end
 
 -- The epochs take turns, newest first: only the newest sealed epoch has deadlines (older ones keep at most bond
--- recoveries), so its bridge takes the signer's next nonce before theirs. After each pass the status is written
+-- recoveries), so its bridge takes the signer's next nonce before theirs. After each pass the status is sent
 -- once every epoch has passed the same tip, and a finished epoch is removed. With no epoch open, the status of each
--- tip is written as it is read, so a reader still sees crisium follow the chain. New epochs open whenever the tip
+-- tip is sent as it is read, so a reader still sees crisium follow the chain. New epochs open whenever the tip
 -- changes or a pass finishes. While any epoch is busy, crisium reads the tip once per poll interval, or as soon
 -- as --ws pushes a header. With nothing to do, with --ws it waits for the node to push the next header, and reads
 -- the tip itself at least once per poll interval in case a header was missed. Otherwise it polls at that
@@ -899,7 +907,7 @@ while true do
         open_epochs()
         open_due = false
         if #epochs == 0 then
-            store_status(get_status(tip, tip_hash))
+            send_status(get_status(tip, tip_hash))
         end
     end
     local busy = false
@@ -910,7 +918,7 @@ while true do
             local passed = followed.passed
             local status = get_status(passed.tip, passed.tip_hash)
             if status then
-                store_status(status)
+                send_status(status)
             end
             assert(not passed.result.terminal, passed.result.terminal)
             local dispute = followed.listener.dispute

@@ -46,6 +46,8 @@ the crisium of machine-emulator v0.23.0.
 - Changed `sentry_claim_missing` to be reported `--backlog-blocks` blocks plus one response budget after the seal
   becomes final, instead of `--warning-blocks` blocks after staging, once per sentry
 - Changed the mcycle claim forests to store one hash per 2^8 periods instead of 2^4
+- Replaced the `--status-file` option with `--status-socket`, which sends each status over a Unix-domain socket,
+  so a test harness learns of each pass as it ends
 
 ### Removed
 - Removed the `--kind` option, which `--player` replaces
