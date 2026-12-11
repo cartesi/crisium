@@ -108,6 +108,11 @@ local function event_key(event)
     return log_history.key(event.log)
 end
 
+-- What identifies a job: its kind, the event that calls for it, and the bridge's label
+local function get_job_key(self, kind, event)
+    return event_key(event) .. ":" .. kind .. ":" .. self.label
+end
+
 local function match_key(event)
     return event.address .. ":" .. event.matchIdHash
 end
@@ -495,6 +500,16 @@ function methods:update_claims(snapshot)
                         self.claims[context.address] = claim
                     else
                         self:report_once(context.address, "unjoined_claim", "at tournament %s", context.address)
+                        -- A sentinel expected the join, which leaves the jobs once its window closes
+                        if self.sentinel then
+                            self:report_once(
+                                get_job_key(self, "joinTournament", event),
+                                "missed_deadline",
+                                "joinTournament at %s: its window closed at block %d",
+                                context.address,
+                                deadline
+                            )
+                        end
                     end
                 end
                 computed = computed or built
@@ -571,9 +586,8 @@ function methods:jobs(snapshot)
         return jobs
     end
     local function add(kind, context, event, first, last, root)
-        local key = event_key(event) .. ":" .. kind .. ":" .. self.label
         jobs[#jobs + 1] = {
-            key = key,
+            key = get_job_key(self, kind, event),
             kind = kind,
             context = context,
             event = event,

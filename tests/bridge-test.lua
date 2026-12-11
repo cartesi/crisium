@@ -1979,11 +1979,17 @@ do
                 if missing == "neither" then
                     assert(#reports == 0, "another signer's joins were reported as missing")
                 else
+                    -- A sentinel also reports the join it expected as missed, once
                     assert(
-                        #reports == 1
+                        #reports == (sentinel and 2 or 1)
                             and reports[1].kind == "unjoined_claim"
                             and reports[1].message == "at tournament " .. missing,
                         "the closed window was not reported once"
+                    )
+                    local missed = "joinTournament at " .. missing .. ": its window closed at block 10"
+                    assert(
+                        not sentinel or reports[2].kind == "missed_deadline" and reports[2].message == missed,
+                        "a sentinel did not report the missed join once"
                     )
                 end
             end
@@ -2225,8 +2231,13 @@ do
         local unjoined = new_client(sentinel)
         unjoined.epoch = evmu.bint(7)
         unjoined:update_claims(view)
-        assert(not unjoined.claims.root and #unjoined.player.reports == 2)
-        assert(unjoined.player.reports[2].message == message, "an unbound local claim missed the sentry mismatch")
+        -- The unjoined claim, the missed join a sentinel expected, and the sentry mismatch
+        local unjoined_reports = unjoined.player.reports
+        assert(not unjoined.claims.root and #unjoined_reports == (sentinel and 3 or 2))
+        assert(
+            unjoined_reports[#unjoined_reports].message == message,
+            "an unbound local claim missed the sentry mismatch"
+        )
 
         local replacement = new_view("bob")
         checking:update_claims(replacement)
