@@ -170,7 +170,8 @@ end
 function M.new(url, timeout)
     assert(type(url) == "string")
     local scheme, host, port, path = url:match("^(https?)://([^:/]+):?(%d*)(/?.*)$")
-    assert(host, "unsupported RPC URL: " .. url)
+    -- The URL may carry an API key, so the error leaves it out.
+    assert(host, "unsupported RPC URL: crisium needs http://host[:port][/path] or https://")
     local secure = scheme == "https"
     port = tonumber(port) or (secure and 443 or 80)
     return setmetatable({
