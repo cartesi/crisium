@@ -138,7 +138,8 @@ end
 -- Opens a WebSocket to a ws:// or wss:// URL.
 function M.connect(url)
     local scheme, host, port, path = url:match("^(wss?)://([^:/]+):?(%d*)(/?.*)$")
-    assert(host, "unsupported WebSocket URL: " .. url)
+    -- The URL may carry an API key, so the error leaves it out.
+    assert(host, "unsupported WebSocket URL: crisium needs ws://host[:port][/path] or wss://")
     local secure = scheme == "wss"
     port = tonumber(port) or (secure and 443 or 80)
     local tcp = transport.connect(host, port, secure)

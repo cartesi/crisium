@@ -56,7 +56,9 @@ where options are:
     display crisium semantic version and exit.
 
   --rpc=<url>
-    the node's JSON-RPC endpoint, an http:// or https:// URL. required.
+    the node's JSON-RPC endpoint, an http:// or https:// URL. required, unless
+    CRISIUM_RPC holds it. a URL that carries an API key belongs in CRISIUM_RPC, since
+    every user of the host can read crisium's command line.
 
   --application=<address>
     the application's address, from which crisium discovers the consensus, the input box
@@ -157,6 +159,8 @@ where options are:
 
   --ws=<url>
     the node's WebSocket endpoint, a ws:// or wss:// URL, which pushes new block headers.
+    by default, crisium reads it from CRISIUM_WS, if set, which is where a URL that carries
+    an API key belongs.
 
   --poll-interval=<seconds>
     how often crisium reads the tip when no new block header arrives (default: 1).
@@ -195,6 +199,8 @@ local cmdline = {
     bump_percent = 15,
     poll_interval = 1,
     dave = os.getenv("CRISIUM_DAVE_PATH"),
+    rpc = os.getenv("CRISIUM_RPC"),
+    ws = os.getenv("CRISIUM_WS"),
 }
 
 -- As in cartesi-machine.lua, each entry declares a name, its handler, and an optional

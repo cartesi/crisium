@@ -73,9 +73,11 @@ headers, and still reads the tip once per `--poll-interval` in case it missed on
 option, and `crisium --version` prints the version. `crisium-avert.sh PID_FILE crisium ...` relaunches crisium
 whenever it exits.
 
-`--rpc` takes an `http://` or `https://` URL, and `--ws` a `ws://` or `wss://` URL. Over TLS, crisium checks that the
-node's certificate comes from a CA in the file `SSL_CERT_FILE` names, or else in the system's CA file, and that it
-names the URL's host.
+`--rpc` takes an `http://` or `https://` URL, and `--ws` a `ws://` or `wss://` URL. Without them, crisium reads the
+URLs from `CRISIUM_RPC` and `CRISIUM_WS`. A URL that carries a provider's API key belongs there, since every user of
+the host can read crisium's command line, while only its own user can read its environment. Over TLS, crisium checks
+that the node's certificate comes from a CA in the file `SSL_CERT_FILE` names, or else in the system's CA file, and
+that it names the URL's host.
 
 By default crisium prints each anomaly to stderr as `<label>: <kind> <message>`, where the message says where the
 anomaly occurred, such as `at epoch 7, input 1042: ...`, and what happened. With `--anomaly-handler=MODULE`, it calls

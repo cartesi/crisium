@@ -397,13 +397,15 @@ assert(not pcall(command.run, { "sh", "-c", "exit 23" }))
 -- initialization, so these checks need neither a running chain nor player files.
 do
     local path = assert(package.searchpath("crisium", package.path))
-    local function fails(arguments, message, dave_path)
+    -- crisium fails with the message, given the arguments and the environment variables, which replace those
+    -- of the process that they name.
+    local function fails(arguments, message, variables)
         local environment = setmetatable({ arg = arguments }, { __index = _G })
-        if dave_path then
+        if variables then
             environment.os = setmetatable({
                 getenv = function(name)
-                    if name == "CRISIUM_DAVE_PATH" then
-                        return dave_path
+                    if variables[name] ~= nil then
+                        return variables[name]
                     end
                     return os.getenv(name)
                 end,
@@ -411,6 +413,7 @@ do
         end
         local ok, err = pcall(assert(loadfile(path, "t", environment)))
         assert(not ok and tostring(err):find(message, 1, true), tostring(err))
+        return tostring(err)
     end
     -- --version-json reports the version make writes, and --help describes every option crisium accepts.
     local version = require("crisium.version")
@@ -485,12 +488,27 @@ do
     fails({ "--rpc=rpc", "--application=app", "--state=state", "--checkpoints=checkpoints" }, "missing --dave")
     -- Without --dave, crisium reads the ABIs from CRISIUM_DAVE_PATH, and --dave overrides it.
     local sentinel = { "--rpc=http://localhost", "--application=app", "--state=state", "--checkpoints=checkpoints" }
-    fails(sentinel, "installed/cartesi-rollups/contracts/out/Application.sol/Application.json", "installed")
+    local installed = { CRISIUM_DAVE_PATH = "installed" }
+    fails(sentinel, "installed/cartesi-rollups/contracts/out/Application.sol/Application.json", installed)
     fails(
         { "--dave=given", table.unpack(sentinel) },
         "given/cartesi-rollups/contracts/out/Application.sol/Application.json",
-        "installed"
+        installed
     )
+    -- Without --rpc, crisium reads the endpoint from CRISIUM_RPC, and --rpc overrides it. No chain listens, so
+    -- reaching the first RPC call shows which endpoint crisium chose. An unsupported URL is refused without
+    -- repeating it, since it may carry an API key.
+    local dave = "--dave=" .. (os.getenv("PRT_DAVE_DIR") or "/opt/dave")
+    local storage = { "--application=app", "--state=state", "--checkpoints=checkpoints", dave }
+    local unreachable = "http://127.0.0.1:1"
+    fails(storage, "connection refused", { CRISIUM_RPC = unreachable })
+    local secret = "secret://node/api-key"
+    fails({ "--rpc=" .. unreachable, table.unpack(storage) }, "connection refused", { CRISIUM_RPC = secret })
+    local refusal = fails(storage, "unsupported RPC URL", { CRISIUM_RPC = secret })
+    assert(not refusal:find("api-key", 1, true), "the refusal repeats the URL")
+    local _, websocket_refusal = pcall(require("crisium.websocket").connect, secret)
+    assert(tostring(websocket_refusal):find("unsupported WebSocket URL", 1, true), tostring(websocket_refusal))
+    assert(not tostring(websocket_refusal):find("api-key", 1, true), "the WebSocket refusal repeats the URL")
     -- A validator loads its player module once the required options are present, before it initializes.
     local function validator_with(player)
         return {
