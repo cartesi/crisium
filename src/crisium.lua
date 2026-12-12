@@ -144,6 +144,13 @@ where options are:
     kind, label, epoch number and message, and the fields of its kind, instead of printing each
     anomaly to stderr. the function runs inside crisium's pass, so it must return quickly.
 
+  --output-handler=<module>
+    call the function the Lua module <module> returns with each output of each accepted
+    input, a table with its label, epoch number, input index, offset in the input, index
+    in the application's outputs tree when crisium knows it, and data. the function runs
+    inside crisium's pass, which it delays. analyze each output there, unless sending it to
+    another process takes less time than the analysis would.
+
   --status-socket=<file>
     connect to the Unix-domain socket at <file>, send the player's label, and send its
     status after every pass, each as one line of JSON. tests use it to wait for the players.
@@ -169,8 +176,9 @@ where options are:
     the limits of the priority fee per gas, which is the node's suggestion kept within
     them (defaults: 1000000000 and 10000000000).
 
-crisium finds the Lua modules of --player and --anomaly-handler through LUA_PATH_5_4, or
-LUA_PATH when LUA_PATH_5_4 is not set. the crisium command sets LUA_PATH_5_4.
+crisium finds the Lua modules of --player, --anomaly-handler and --output-handler through
+LUA_PATH_5_4, or LUA_PATH when LUA_PATH_5_4 is not set. the crisium command sets
+LUA_PATH_5_4.
 ]=])
 end
 
@@ -346,6 +354,13 @@ local options = {
         "string",
     },
     {
+        "--output-handler=",
+        function(_, _, value)
+            cmdline.output_handler = value
+        end,
+        "string",
+    },
+    {
         "--keep-epochs=",
         function(_, _, value)
             local number = math.tointeger(tonumber(value))
@@ -488,6 +503,8 @@ assert(
     anomaly_handler == nil or type(anomaly_handler) == "function",
     "the anomaly handler module must return a function"
 )
+local output_handler = cmdline.output_handler and require(cmdline.output_handler)
+assert(output_handler == nil or type(output_handler) == "function", "the output handler module must return a function")
 local new_replacement_player = cmdline.player_module and require(cmdline.player_module)
 assert(
     new_replacement_player == nil or type(new_replacement_player) == "function",
@@ -725,7 +742,8 @@ local function open_epochs()
             label = label,
             epoch = next_epoch,
             input_begin = input_begin,
-            handler = anomaly_handler,
+            anomaly_handler = anomaly_handler,
+            output_handler = output_handler,
         })
         local listener = epoch.new({
             chain = chain,

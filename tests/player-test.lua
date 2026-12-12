@@ -182,15 +182,21 @@ local function with_test_machine(construct, geometry, machine)
     return player, player.machine_cache
 end
 
--- An anomaly reporter that keeps each anomaly the player reports in anomalies, if given, or prints its kind and
--- detail. Given a kind, it keeps only anomalies of that kind.
-local function new_reporter(anomalies, kind)
+-- A reporter that keeps each anomaly the player reports in anomalies, if given, or prints its kind and detail.
+-- Given a kind, it keeps only anomalies of that kind. Given outputs, it keeps there each output the player
+-- reports.
+local function new_reporter(anomalies, kind, outputs)
     return {
         report_anomaly = function(_, anomaly)
             if not anomalies then
                 io.stderr:write(anomaly.kind, " ", anomaly.detail, "\n")
             elseif not kind or anomaly.kind == kind then
                 anomalies[#anomalies + 1] = anomaly
+            end
+        end,
+        report_output = function(_, output)
+            if outputs then
+                outputs[#outputs + 1] = output
             end
         end,
     }
@@ -802,7 +808,9 @@ for _, check in ipairs({ true, false }) do
 end
 
 -- Output monitoring classifies only the first four bytes. It neither decodes the payload nor
--- changes the output frontier, and replay does not collect or report the outputs again.
+-- changes the output frontier, and replay does not collect or report the outputs again. The player reports each
+-- output of an accepted input, with its offset in the input and its index in the application's outputs tree,
+-- which a player without an outputs frontier does not know.
 do
     local evmu = require("cartesi.evmu")
     local destination = "0x" .. string.rep("11", 20)
@@ -819,8 +827,8 @@ do
         delegate,
         selector,
     }
-    local reports = {}
-    local player = new_test_player(nil, nil, { label = "delegate", reporter = new_reporter(reports) })
+    local reports, delivered = {}, {}
+    local player = new_test_player(nil, nil, { label = "delegate", reporter = new_reporter(reports, nil, delivered) })
     local expected = hash_tree.frontier_copy(player.outputs_frontier)
     -- Exercise the real input driver with synthetic automatic yields and an accepted boundary.
     local function output_builder(rejected)
@@ -871,6 +879,17 @@ do
         end
         assert(hash_tree.frontier_get_root_hash(player.outputs_frontier) == hash_tree.frontier_get_root_hash(expected))
         assert(player.output_count == #outputs * (input + 1), "monitoring discarded an output")
+        assert(#delivered == #outputs * (input + 1), "the accepted outputs were not reported once")
+        for index, data in ipairs(outputs) do
+            local output = delivered[#outputs * input + index]
+            assert(
+                output.epoch_input_offset == input
+                    and output.input_output_offset == index - 1
+                    and output.output_index == #outputs * input + index - 1
+                    and output.output_data == data,
+                "an accepted output was reported with the wrong position or data"
+            )
+        end
     end
     -- Repeated delivery of completed inputs must not execute or report them again.
     add_input(player, 0, fixture_input(keccak("input 0")))
@@ -884,13 +903,29 @@ do
         1 << cartesi.ROLLUP_LOG2_MAX_MCYCLES_PER_ADVANCE_STATE
     )
     assert(#reports == 4, "proof replay repeated output reports")
+    assert(#delivered == 2 * #outputs, "redelivery or proof replay reported the outputs again")
     player.epoch_builder = output_builder(true)
     add_input(player, 2, fixture_input(keccak("rejected input")))
     assert(#reports == 6, "rejected input emission was not reported")
+    assert(#delivered == 2 * #outputs, "the outputs of a rejected input were reported")
     assert(reports[5].epoch_input_offset == 2 and reports[5].input_output_offset == 7)
     assert(reports[6].epoch_input_offset == 2 and reports[6].input_output_offset == 8)
     assert(player.output_count == 2 * #outputs, "a rejected input retained its outputs")
     assert(hash_tree.frontier_get_root_hash(player.outputs_frontier) == hash_tree.frontier_get_root_hash(expected))
+    local unindexed = {}
+    local frontierless = with_test_machine(function(dapp_contract, driver)
+        return prt.new_player(dapp_contract, { driver = driver, reporter = new_reporter(nil, nil, unindexed) })
+    end)
+    frontierless.epoch_builder = output_builder()
+    add_input(frontierless, 0, fixture_input(keccak("input 0")))
+    assert(#unindexed == #outputs, "a player without an outputs frontier did not report its outputs")
+    for index, output in ipairs(unindexed) do
+        assert(
+            output.input_output_offset == index - 1 and output.output_index == nil,
+            "a player without an outputs frontier reported an output index"
+        )
+    end
+    getmetatable(frontierless).__close(frontierless)
 end
 
 -- A player keeps inputs pending and runs them in idle time, one per call and in order. The seal runs any still

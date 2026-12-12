@@ -514,6 +514,31 @@ of its level. The root join is due once the seal is final and has the same
 budget as a sentry's claim. A join or a move still missing past its budget is
 reported as `action_overdue`, long before its window closes.
 
+## Outputs
+
+With `--output-handler=MODULE`, crisium loads the Lua module `MODULE` through
+`LUA_PATH`, and the reporter calls the function it returns with each output of
+each accepted input, as a table:
+
+| Field | Meaning |
+| --- | --- |
+| `label` | crisium's `--label` |
+| `epoch_number` | The epoch of the input |
+| `input_index` | The input's index in the application |
+| `input_output_offset` | The output's position among the outputs of its input, from zero |
+| `output_index` | The output's index in the application's outputs tree, which `executeOutput` takes. Absent when the player has no outputs frontier, because the template commits to outputs and the checkpoint of epoch 0 was stored without `--outputs-frontier` |
+| `output_data` | The output, in hex |
+
+The player reports the outputs once the input is accepted, as it adds them to
+its outputs frontier. The outputs of a rejected input never become executable,
+so the handler does not receive them. Proof replay and reopening completed
+inputs do not report them again. An input that runs again after crisium stopped
+in its middle can report them again. The handler runs synchronously, inside
+crisium's pass, which it delays. Analyze each output in the handler, unless
+sending it to another process takes less time than the analysis would. If the
+handler raises an error, the reporter prints it with the output's epoch, input
+and offset, and the player continues.
+
 ## Current limits
 
 The journal assumes a single writer. Before publishing a transaction, it removes

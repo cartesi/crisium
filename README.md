@@ -79,6 +79,12 @@ and `message`, the `input_index` or `tournament` where it occurred, if any, and 
 [doc/design.md](doc/design.md#anomalies) lists. The handler runs inside crisium's pass, so it must return quickly and
 hand slow work, such as alerting someone, to another process.
 
+With `--output-handler=MODULE`, crisium calls the function the Lua module `MODULE` returns with each output of each
+accepted input, so a deployment can apply its own rules to them, such as limits on the tokens a voucher transfers. The
+handler also runs inside crisium's pass, which it delays. Analyze each output in the handler, unless sending it to
+another process takes less time than the analysis would. [doc/design.md](doc/design.md#outputs) describes the table
+it receives.
+
 ## Building and testing
 
 ```sh
