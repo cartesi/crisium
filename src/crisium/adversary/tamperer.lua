@@ -153,8 +153,11 @@ local function new_tamperer(dapp_contract, options, epoch_input_offset, input_mc
             return machine.machine:run_uarch(uarch_cycle_end)
         end,
     }
-    return dishonest_player.ignore_output_anomalies(
-        dishonest_player.new_dishonest_player(dapp_contract, options, "tamperer", machine_overrides)
+    return dishonest_player.new_dishonest_player(
+        dapp_contract,
+        dishonest_player.ignore_output_anomalies(options),
+        "tamperer",
+        machine_overrides
     )
 end
 

@@ -7,7 +7,58 @@ local eth = require("crisium.ethereum")
 local rpc_client = require("crisium.rpc")
 local bridge = require("crisium.bridge")
 local log_history = require("crisium.log-history")
+local util = require("cartesi.util")
 local M = {}
+
+-- The player, the listener and the bridge of an epoch report their anomalies to its reporter. Each anomaly is a
+-- table with its kind, a detail that describes it, and fields that depend on the kind. A player or a listener
+-- gives the input by its offset in the epoch, as epoch_input_offset, and a bridge gives the tournament's address,
+-- as tournament. The reporter adds the label, the epoch_number and the input's index in the application, as
+-- input_index, in place of epoch_input_offset. It composes the message from them, such as
+-- "at epoch 7, input 1042: <detail>", and passes the anomaly to the handler. Without a handler, or when the
+-- handler raises an error, it prints the label, the kind and the message, with the handler's error, and
+-- continues.
+local reporter_methods = {}
+
+local try_handle_anomaly = util.protect(function(handler, anomaly)
+    handler(anomaly)
+    return true
+end)
+
+function reporter_methods:report_anomaly(anomaly)
+    anomaly.label, anomaly.epoch_number = self.label, self.epoch
+    local location = { "epoch " .. self.epoch }
+    if anomaly.epoch_input_offset then
+        anomaly.input_index, anomaly.epoch_input_offset = self.input_begin + anomaly.epoch_input_offset, nil
+        location[#location + 1] = "input " .. anomaly.input_index
+    end
+    if anomaly.tournament then
+        location[#location + 1] = "tournament " .. anomaly.tournament
+    end
+    anomaly.message = "at " .. table.concat(location, ", ") .. ": " .. anomaly.detail
+    local message = anomaly.message
+    if self.handler then
+        local handled, err = try_handle_anomaly(self.handler, anomaly)
+        if handled then
+            return
+        end
+        message = message .. " (anomaly handler failed: " .. tostring(err) .. ")"
+    end
+    io.stderr:write(string.format("%s: %s %s\n", self.label, anomaly.kind, message))
+end
+
+-- The reporter of the epoch numbered epoch, whose first input has index input_begin in the application. The
+-- handler is optional.
+function M.new_reporter(args)
+    assert(args.label and args.epoch and args.input_begin, "missing label, epoch, or input_begin")
+    return setmetatable({
+        label = args.label,
+        epoch = args.epoch,
+        input_begin = args.input_begin,
+        handler = args.handler,
+    }, { __index = reporter_methods })
+end
+
 local methods = {}
 -- The listener owns its player, so closing the listener closes the player.
 local listener_meta = { __index = methods }
@@ -111,6 +162,7 @@ function methods:poll()
                 factory = self.factory,
                 consensus = self.consensus,
                 player = self.player,
+                reporter = self.reporter,
                 signer = self.signer,
                 label = self.label,
                 cleanup = self.cleanup,
@@ -147,14 +199,17 @@ function methods:check_backlog(tip)
         local waited_blocks = tip - self.input_delivery_blocks[oldest_epoch_input_offset + 1]
         behind = waited_blocks >= self.backlog_blocks
         if behind and not self.falling_behind_inputs then
-            player:report_anomaly(
-                "falling_behind_inputs",
-                "at epoch %d, input %d: %d inputs pending, the oldest delivered %d blocks ago",
-                self.epoch,
-                oldest_epoch_input_offset,
-                pending_input_count,
-                waited_blocks
-            )
+            self.reporter:report_anomaly({
+                kind = "falling_behind_inputs",
+                detail = string.format(
+                    "%d inputs pending, the oldest delivered %d blocks ago",
+                    pending_input_count,
+                    waited_blocks
+                ),
+                epoch_input_offset = oldest_epoch_input_offset,
+                pending_input_count = pending_input_count,
+                waited_blocks = waited_blocks,
+            })
         end
     end
     self.falling_behind_inputs = behind
@@ -191,7 +246,7 @@ end
 
 function M.new(args)
     assert(args.chain and args.abi and args.app and args.input_box and args.consensus)
-    assert(args.player and args.label and args.initial_hash)
+    assert(args.player and args.reporter and args.label and args.initial_hash)
     assert(args.signer or args.sentinel, "a listener that is not a sentinel needs a signer")
     assert(args.geometry, "missing factory geometry")
     assert(args.budgets, "missing factory budgets")
@@ -215,6 +270,7 @@ function M.new(args)
         geometry = args.geometry,
         budgets = args.budgets,
         player = args.player,
+        reporter = args.reporter,
         signer = args.signer,
         sentinel = args.sentinel,
         warning_blocks = args.warning_blocks,

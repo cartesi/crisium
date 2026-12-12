@@ -140,9 +140,9 @@ where options are:
     resumes keeps the capacity it started with.
 
   --anomaly-handler=<module>
-    call the function the Lua module <module> returns with each anomaly's kind and
-    message, instead of printing each anomaly to stderr. the function runs inside crisium's
-    pass, so it must return quickly.
+    call the function the Lua module <module> returns with each anomaly, a table with its
+    kind, label, epoch number and message, and the fields of its kind, instead of printing each
+    anomaly to stderr. the function runs inside crisium's pass, so it must return quickly.
 
   --status-socket=<file>
     connect to the Unix-domain socket at <file>, send the player's label, and send its
@@ -638,11 +638,11 @@ local transactions = validator
 
 -- The honest player stores each epoch in its own epoch directory and reopens it after a relaunch.
 -- Its epoch seal stores the next epoch's checkpoint. A player from --player gets neither directory.
-local function new_player(dapp, outputs_frontier, epoch_directory, checkpoint_directory)
+local function new_player(dapp, outputs_frontier, reporter, epoch_directory, checkpoint_directory)
     local player_options = {
         label = label,
         previous_outputs_frontier = outputs_frontier,
-        anomaly_handler = anomaly_handler,
+        reporter = reporter,
         machine_cache_capacity = cmdline.machine_cache_capacity,
     }
     local player
@@ -719,6 +719,14 @@ local function open_epochs()
             fs.create_directory(input_directory)
             fs.sync_directory(input_root)
         end
+        local input_begin = previous_seal and eth.small(previous_seal.inputIndexUpperBound) or 0
+        -- The player reports while it opens the epoch, so the reporter comes first
+        local reporter = epoch.new_reporter({
+            label = label,
+            epoch = next_epoch,
+            input_begin = input_begin,
+            handler = anomaly_handler,
+        })
         local listener = epoch.new({
             chain = chain,
             transactions = transactions,
@@ -728,15 +736,17 @@ local function open_epochs()
             consensus = consensus,
             factory = factory,
             epoch = next_epoch,
-            input_begin = previous_seal and eth.small(previous_seal.inputIndexUpperBound) or 0,
+            input_begin = input_begin,
             initial_hash = cartesi.tohex(dapp.initial_state_hash),
             previous_outputs_merkle_root = previous_seal and manifest.outputs_merkle_root or eth.zero,
             geometry = geometry,
             budgets = budgets,
             input_directory = input_directory,
+            reporter = reporter,
             player = new_player(
                 dapp,
                 outputs_frontier,
+                reporter,
                 cmdline.state .. "/epoch-" .. next_epoch,
                 cmdline.checkpoints .. "/epoch-" .. (next_epoch + 1)
             ),

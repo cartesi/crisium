@@ -919,13 +919,13 @@ function event_handler.commit_uarch_claim(self, epoch_input_offset, input_period
     if not tree then
         if not self.reported_uarch_failures[period_key] then
             self.reported_uarch_failures[period_key] = true
-            self:report_anomaly(
-                "uarch_claim_failed",
-                "at input %d, period %d: %s",
-                epoch_input_offset,
-                input_period_offset,
-                err
-            )
+            self.reporter:report_anomaly({
+                kind = "uarch_claim_failed",
+                detail = string.format("period %d: %s", input_period_offset, err),
+                epoch_input_offset = epoch_input_offset,
+                input_period_offset = input_period_offset,
+                error = tostring(err),
+            })
         end
         return "nothing"
     end
@@ -1148,16 +1148,26 @@ function player_meta.__index:run_to_input_mcycle_offset(
     if monitor_outputs then
         function on_yield_automatic(yield_reason, output_data)
             if is_tx_output(yield_reason) then
+                -- Outputs are numbered from 0 in each input
+                local input_output_offset = #pending_output_hashes
                 if machine:read_reg("htif_tohost_data") > CMIO_TX_BUFFER_LENGTH then
-                    self:report_anomaly("oversized_output", "at input %d", epoch_input_offset)
+                    self.reporter:report_anomaly({
+                        kind = "oversized_output",
+                        detail = string.format("output %d is larger than the tx buffer", input_output_offset),
+                        epoch_input_offset = epoch_input_offset,
+                        input_output_offset = input_output_offset,
+                    })
                 end
                 if output_data:sub(1, 4) == delegate_call_selector then
-                    self:report_anomaly(
-                        "delegate_call_voucher",
-                        "delegate-call voucher selector at input %d, output %d",
-                        epoch_input_offset,
-                        #pending_output_hashes
-                    )
+                    self.reporter:report_anomaly({
+                        kind = "delegate_call_voucher",
+                        detail = string.format(
+                            "output %d is a voucher with the delegate-call selector",
+                            input_output_offset
+                        ),
+                        epoch_input_offset = epoch_input_offset,
+                        input_output_offset = input_output_offset,
+                    })
                 end
                 pending_output_hashes[#pending_output_hashes + 1] = keccak(output_data)
             end
@@ -1179,7 +1189,7 @@ function player_meta.__index:run_to_input_mcycle_offset(
             -- The contracts read the outputs Merkle root from the first word of the tx buffer
             local outputs_merkle_root = machine:read_memory(CMIO_TX_BUFFER_ADDRESS, WORD_SIZE)
             flush_pending_outputs(pending_output_hashes, self.outputs_frontier)
-            self:check_outputs_merkle_root(outputs_merkle_root, "at input %d", epoch_input_offset)
+            self:check_outputs_merkle_root(outputs_merkle_root, { epoch_input_offset = epoch_input_offset })
         end
         if is_rx_accepted(yield_reason) then
             pair.revert_root_hash = machine:get_root_hash()
@@ -1378,7 +1388,12 @@ function player_meta.__index:run_next_input()
             else
                 cause = string.format("unexpected manual yield reason %d", yield_reason)
             end
-            self:report_anomaly("execution_stopped", "at input %d: %s", epoch_input_offset, cause)
+            self.reporter:report_anomaly({
+                kind = "execution_stopped",
+                detail = "the machine stopped: " .. cause,
+                epoch_input_offset = epoch_input_offset,
+                cause = cause,
+            })
         end
     end
     self.machine_cache:consider(epoch_input_offset + 1, pair.machine)
@@ -1500,34 +1515,29 @@ function player_meta.__index:read_input(epoch_input_offset)
     return fs.read_file(path)
 end
 
--- Reports anomalies the player observes, such as application behavior it defends against but cannot vouch
--- for (outputs that do not hash to the root the machine holds) or a tournament it could not join. The
--- message, formatted from fmt and its arguments, says where, such as "at input 3". The player's
--- anomaly_handler, if set, receives the kind and the message. Without one, or when it raises an error, the
--- player prints the message after the kind, with the handler's error, and continues.
-local try_handle_anomaly = util.protect(function(handler, kind, message)
-    handler(kind, message)
-    return true
-end)
-
-function player_meta.__index:report_anomaly(kind, fmt, ...)
-    local message = string.format(fmt, ...)
-    local handler = self.anomaly_handler
-    if handler then
-        local handled, err = try_handle_anomaly(handler, kind, message)
-        if handled then
-            return
-        end
-        message = message .. " (anomaly handler failed: " .. tostring(err) .. ")"
+-- Reports an outputs Merkle root that differs from the root of the player's outputs frontier, at the input or
+-- boundary of the epoch where (either { epoch_input_offset = <offset> } or { epoch_boundary = "start" or "end" }).
+-- A player without an outputs frontier checks nothing.
+function player_meta.__index:check_outputs_merkle_root(outputs_merkle_root, where)
+    if not self.outputs_frontier then
+        return
     end
-    io.stderr:write(string.format("%s: %s %s\n", self.label, kind, message))
-end
-
--- Reports an outputs Merkle root that differs from the root of the player's outputs frontier. A player without
--- an outputs frontier checks nothing.
-function player_meta.__index:check_outputs_merkle_root(outputs_merkle_root, fmt, ...)
-    if self.outputs_frontier and outputs_merkle_root ~= hash_tree.frontier_get_root_hash(self.outputs_frontier) then
-        self:report_anomaly("outputs_merkle_root_mismatch", fmt, ...)
+    local outputs_frontier_root_hash = hash_tree.frontier_get_root_hash(self.outputs_frontier)
+    if outputs_merkle_root ~= outputs_frontier_root_hash then
+        local anomaly = {
+            kind = "outputs_merkle_root_mismatch",
+            epoch_input_offset = where.epoch_input_offset,
+            epoch_boundary = where.epoch_boundary,
+            outputs_merkle_root = cartesi.tohex(outputs_merkle_root),
+            outputs_frontier_root_hash = cartesi.tohex(outputs_frontier_root_hash),
+        }
+        anomaly.detail = string.format(
+            "the outputs Merkle root %sis %s, but the outputs hash to %s",
+            where.epoch_boundary and "at the epoch's " .. where.epoch_boundary .. " " or "",
+            anomaly.outputs_merkle_root,
+            anomaly.outputs_frontier_root_hash
+        )
+        self.reporter:report_anomaly(anomaly)
     end
 end
 
@@ -1578,12 +1588,14 @@ local function new_outputs_frontier(previous_outputs_frontier)
     return hash_tree.frontier_copy(previous_outputs_frontier)
 end
 
--- The fields every player starts with. Install the anomaly handler before initialization or reopening can
--- report. The shared event handlers are read-only.
+-- The fields every player starts with. Install the anomaly reporter before initialization or reopening can
+-- report. The player reports what it observes but cannot vouch for, such as outputs that do not hash to the root
+-- the machine holds, as a table with its kind, a detail that describes it, and the input it occurred at, if any,
+-- by its offset in the epoch, as epoch_input_offset. The shared event handlers are read-only.
 local function new_empty_player(dapp_contract, options)
     return setmetatable({
         event_handler = event_handler,
-        anomaly_handler = options.anomaly_handler,
+        reporter = assert(options.reporter, "a player needs an anomaly reporter"),
         label = options.label or "honest",
         driver = assert(options.driver, "a player needs a driver"),
         epoch_directory = options.epoch_directory,
@@ -1608,7 +1620,7 @@ local function open_epoch(self)
     self.epoch_builder = self:new_mcycle_computation_hash_builder()
     self.epoch_builder:begin_epoch(machine)
     self.outputs_frontier = new_outputs_frontier(self.previous_outputs_frontier)
-    self:check_outputs_merkle_root(machine:read_memory(CMIO_TX_BUFFER_ADDRESS, WORD_SIZE), "at the epoch's start")
+    self:check_outputs_merkle_root(machine:read_memory(CMIO_TX_BUFFER_ADDRESS, WORD_SIZE), { epoch_boundary = "start" })
 end
 
 -- Transform values while preserving their keys.
@@ -1859,7 +1871,7 @@ end
 -- Writes the files load_epoch_checkpoint reads next to the final machine stored in a checkpoint directory.
 local function store_checkpoint_files(self, directory)
     local outputs_merkle_root = self.outputs_merkle_root_proof.tx_buffer_data
-    self:check_outputs_merkle_root(outputs_merkle_root, "at the epoch's end")
+    self:check_outputs_merkle_root(outputs_merkle_root, { epoch_boundary = "end" })
     if self.outputs_frontier then
         hash_tree.frontier_store(self.outputs_frontier, directory .. "/outputs-frontier.json")
     end
@@ -2131,7 +2143,10 @@ local function reopen_epoch_directory(self, state_text)
     self.epoch_stopped = state.epoch_stopped
     if self.epoch_stopped then
         -- The stored flag does not identify the original stopping input or cause.
-        self:report_anomaly("execution_stopped", "when reopening an already stopped epoch")
+        self.reporter:report_anomaly({
+            kind = "execution_stopped",
+            detail = "the epoch reopened after its machine had stopped",
+        })
     end
     if self.previous_outputs_frontier then
         self.outputs_frontier = load_outputs_frontier(directory .. "/" .. state.outputs_frontier)
@@ -2147,7 +2162,10 @@ local function reopen_epoch_directory(self, state_text)
             new_machine_pair(driver, driver.new_stored_machine(root_hash, machine_directory), machine_directory)
         if not self.epoch_stopped then
             local outputs_merkle_root = self.epoch_pair.machine:read_memory(CMIO_TX_BUFFER_ADDRESS, WORD_SIZE)
-            self:check_outputs_merkle_root(outputs_merkle_root, "at input %d", self.input_count)
+            -- The machine is at the end of the last input it ran, or at the epoch's start before the first
+            local where = self.input_count > 0 and { epoch_input_offset = self.input_count - 1 }
+                or { epoch_boundary = "start" }
+            self:check_outputs_merkle_root(outputs_merkle_root, where)
         end
         local builder = self:new_mcycle_computation_hash_builder()
         builder.frontier = hash_tree.frontier_forest_load(
@@ -2168,7 +2186,7 @@ local function reopen_epoch_directory(self, state_text)
     driver.remove_machine(self.agreed_directory)
     self.final_state_hash = root_hash
     self.outputs_merkle_root_proof = state.outputs_merkle_root_proof
-    self:check_outputs_merkle_root(self.outputs_merkle_root_proof.tx_buffer_data, "at the epoch's end")
+    self:check_outputs_merkle_root(self.outputs_merkle_root_proof.tx_buffer_data, { epoch_boundary = "end" })
     self.mcycle_forest =
         hash_tree.frontier_forest_load(forests_directory .. "/mcycle", directory .. "/" .. state.mcycle_forest)
     local mcycle_tree = self:new_mcycle_tree()
@@ -2192,7 +2210,7 @@ end
 -- driver keeps the epoch in, the player reopens the epoch the directory holds, and with a checkpoint directory,
 -- the epoch seal stores the next epoch's checkpoint there. The other options are the label, the outputs frontier
 -- of the previous epochs (previous_outputs_frontier, without which the player checks no outputs Merkle root),
--- the anomaly handler and the machine cache's capacity.
+-- the anomaly reporter, which every player needs, and the machine cache's capacity.
 local function new_player(dapp_contract, options)
     local self <close> = new_empty_player(dapp_contract, options)
     local driver = self.driver

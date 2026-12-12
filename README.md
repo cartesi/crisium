@@ -72,9 +72,12 @@ headers, and still reads the tip once per `--poll-interval` in case it missed on
 option, and `crisium --version` prints the version. `crisium-avert.sh PID_FILE crisium ...` relaunches crisium
 whenever it exits.
 
-By default crisium prints each anomaly to stderr as `<label>: <kind> <message>`. With `--anomaly-handler=MODULE`, it
-calls the function the Lua module `MODULE` returns with each anomaly's kind and message instead. The handler runs
-inside crisium's pass, so it must return quickly and hand slow work, such as alerting someone, to another process.
+By default crisium prints each anomaly to stderr as `<label>: <kind> <message>`, where the message says where the
+anomaly occurred, such as `at epoch 7, input 1042: ...`, and what happened. With `--anomaly-handler=MODULE`, it calls
+the function the Lua module `MODULE` returns with each anomaly instead: a table with its `kind`, `label`, `epoch_number`
+and `message`, the `input_index` or `tournament` where it occurred, if any, and the fields of its kind, which
+[doc/design.md](doc/design.md#anomalies) lists. The handler runs inside crisium's pass, so it must return quickly and
+hand slow work, such as alerting someone, to another process.
 
 ## Building and testing
 

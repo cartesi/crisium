@@ -462,16 +462,19 @@ local function check_dispute(session, snapshot, winner)
 end
 
 -- Checks the anomalies a player reported, which the default anomaly handler prints as lines of the form
--- "<label>: <kind> <message>". Anomaly kinds are lowercase words joined by underscores. The player must
--- report every conflicting claim, against the honest claim of its tournament, and nothing else. A player
--- reports a claim once per log that joins it and per process, so a reorg or a restart may repeat a report.
+-- "<label>: <kind> <message>", where the message starts with where the anomaly occurred. Anomaly kinds are
+-- lowercase words joined by underscores. The player must report every conflicting claim, against the honest claim
+-- of its tournament, and nothing else. A player reports a claim once per log that joins it and per process, so a
+-- reorg or a restart may repeat a report.
 local function check_reports(label, repeats)
     local seen = {}
     for line in fs.read_file("players/" .. label .. "/log.txt"):gmatch("[^\n]+") do
         local kind = line:match("^" .. label .. ": ([a-z_]+) ")
         if kind then
-            local tournament, observed, computed =
-                line:match(": conflicting_claim at (0x%x+): observed (0x%x+), locally computed (0x%x+)$")
+            local tournament, observed, computed = line:match(
+                ": conflicting_claim at epoch %d+, tournament (0x%x+): (0x%x+) ending in 0x%x+ by 0x%x+, "
+                    .. "locally computed (0x%x+) ending in 0x%x+$"
+            )
             assert(tournament, label .. " reported an unexpected anomaly: " .. line)
             local key = tournament:lower() .. ":" .. observed:lower()
             assert(conflicts[key], label .. " reported a claim that does not conflict: " .. line)

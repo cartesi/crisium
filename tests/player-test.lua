@@ -182,12 +182,27 @@ local function with_test_machine(construct, geometry, machine)
     return player, player.machine_cache
 end
 
+-- An anomaly reporter that keeps each anomaly the player reports in anomalies, if given, or prints its kind and
+-- detail. Given a kind, it keeps only anomalies of that kind.
+local function new_reporter(anomalies, kind)
+    return {
+        report_anomaly = function(_, anomaly)
+            if not anomalies then
+                io.stderr:write(anomaly.kind, " ", anomaly.detail, "\n")
+            elseif not kind or anomaly.kind == kind then
+                anomalies[#anomalies + 1] = anomaly
+            end
+        end,
+    }
+end
+
 -- An honest player at genesis, with an empty outputs frontier unless the options give one. Its cache keeps 8
 -- entries unless the options say otherwise, so the cases exercise eviction.
 local function new_test_player(geometry, machine, options)
     return with_test_machine(function(dapp_contract, driver)
         local player_options = {
             driver = driver,
+            reporter = new_reporter(),
             machine_cache_capacity = 8,
             previous_outputs_frontier = hash_tree.frontier(cartesi.ROLLUP_LOG2_MAX_OUTPUT_COUNT, "keccak256"),
         }
@@ -203,6 +218,7 @@ end
 local function new_stored_player(contract, label, epoch_directory, options)
     local player_options = {
         driver = durable_driver,
+        reporter = new_reporter(),
         label = label,
         epoch_directory = epoch_directory,
         previous_outputs_frontier = hash_tree.frontier(cartesi.ROLLUP_LOG2_MAX_OUTPUT_COUNT, "keccak256"),
@@ -222,7 +238,7 @@ end
 local function new_no_rollback_player(geometry, machine)
     local new_no_rollback = require("crisium.adversary.no-rollback")
     return with_test_machine(function(dapp_contract, driver)
-        return new_no_rollback(dapp_contract, { driver = driver })
+        return new_no_rollback(dapp_contract, { driver = driver, reporter = new_reporter() })
     end, geometry, machine)
 end
 
@@ -708,23 +724,16 @@ do
         { root = root_hash },
     }) do
         local initial = new_fake_machine(keccak("fixture initial"), nil, nil, case.root)
-        local stderr, reports = io.stderr, {}
-        io.stderr = { -- luacheck: ignore 122
-            write = function(_, text)
-                reports[#reports + 1] = text
-            end,
-        }
-        local started, player = pcall(
-            new_test_player,
-            nil,
-            initial,
-            { label = "mismatched continuation", previous_outputs_frontier = case.frontier }
-        )
-        io.stderr = stderr -- luacheck: ignore 122
-        assert(started, player)
+        local reports = {}
+        local player = new_test_player(nil, initial, {
+            label = "mismatched continuation",
+            previous_outputs_frontier = case.frontier,
+            reporter = new_reporter(reports),
+        })
         getmetatable(player).__close(player)
+        local report = reports[1]
         assert(
-            table.concat(reports) == "mismatched continuation: outputs_merkle_root_mismatch at the epoch's start\n",
+            #reports == 1 and report.kind == "outputs_merkle_root_mismatch" and report.epoch_boundary == "start",
             "a mismatched continuation was not reported"
         )
     end
@@ -750,15 +759,12 @@ end
 -- at the epoch's start or at an input.
 for _, check in ipairs({ true, false }) do
     local reports = {}
-    local function handler(kind, message)
-        reports[#reports + 1] = { kind = kind, message = message }
-    end
     local player
     if check then
-        player = new_test_player(nil, nil, { anomaly_handler = handler })
+        player = new_test_player(nil, nil, { reporter = new_reporter(reports) })
     else
         player = with_test_machine(function(dapp_contract, driver)
-            return prt.new_player(dapp_contract, { driver = driver, anomaly_handler = handler })
+            return prt.new_player(dapp_contract, { driver = driver, reporter = new_reporter(reports) })
         end, nil, new_fake_machine(keccak("fixture initial"), nil, nil, keccak("template outputs")))
     end
     local machine = player.epoch_pair.machine
@@ -771,8 +777,22 @@ for _, check in ipairs({ true, false }) do
     player.event_handler.input_added(player, 0, fixture_input(keccak("input")))
     player.event_handler.epoch_sealed(player, 1)
     if check then
+        local report = reports[1]
         assert(
-            #reports == 1 and reports[1].kind == "outputs_merkle_root_mismatch" and reports[1].message == "at input 0",
+            #reports == 1
+                and report.kind == "outputs_merkle_root_mismatch"
+                and report.epoch_input_offset == 0
+                and report.epoch_boundary == nil
+                and report.outputs_merkle_root == cartesi.tohex(keccak("not the outputs Merkle root"))
+                and report.outputs_frontier_root_hash == cartesi.tohex(
+                    hash_tree.frontier_get_root_hash(player.outputs_frontier)
+                )
+                and report.detail
+                    == string.format(
+                        "the outputs Merkle root is %s, but the outputs hash to %s",
+                        report.outputs_merkle_root,
+                        report.outputs_frontier_root_hash
+                    ),
             "the mismatch was not reported once"
         )
     else
@@ -800,10 +820,7 @@ do
         selector,
     }
     local reports = {}
-    local function handler(kind, message)
-        reports[#reports + 1] = { kind = kind, message = message }
-    end
-    local player = new_test_player(nil, nil, { label = "delegate", anomaly_handler = handler })
+    local player = new_test_player(nil, nil, { label = "delegate", reporter = new_reporter(reports) })
     local expected = hash_tree.frontier_copy(player.outputs_frontier)
     -- Exercise the real input driver with synthetic automatic yields and an accepted boundary.
     local function output_builder(rejected)
@@ -844,10 +861,12 @@ do
         assert(#reports == 2 * (input + 1), "delegate selector reports were missing, duplicated or overbroad")
         for index = 1, 2 do
             local anomaly = reports[2 * input + index]
-            assert(anomaly.kind == "delegate_call_voucher")
             assert(
-                anomaly.message
-                    == string.format("delegate-call voucher selector at input %d, output %d", input, 6 + index)
+                anomaly.kind == "delegate_call_voucher"
+                    and anomaly.epoch_input_offset == input
+                    and anomaly.input_output_offset == 6 + index
+                    and anomaly.detail
+                        == string.format("output %d is a voucher with the delegate-call selector", 6 + index)
             )
         end
         assert(hash_tree.frontier_get_root_hash(player.outputs_frontier) == hash_tree.frontier_get_root_hash(expected))
@@ -868,8 +887,8 @@ do
     player.epoch_builder = output_builder(true)
     add_input(player, 2, fixture_input(keccak("rejected input")))
     assert(#reports == 6, "rejected input emission was not reported")
-    assert(reports[5].message == "delegate-call voucher selector at input 2, output 7")
-    assert(reports[6].message == "delegate-call voucher selector at input 2, output 8")
+    assert(reports[5].epoch_input_offset == 2 and reports[5].input_output_offset == 7)
+    assert(reports[6].epoch_input_offset == 2 and reports[6].input_output_offset == 8)
     assert(player.output_count == 2 * #outputs, "a rejected input retained its outputs")
     assert(hash_tree.frontier_get_root_hash(player.outputs_frontier) == hash_tree.frontier_get_root_hash(expected))
 end
@@ -944,19 +963,22 @@ do
     end
     local initial = configure(new_fake_machine(keccak("initial")))
     local stopped = {}
-    local function handler(kind, message)
-        if kind == "execution_stopped" then
-            stopped[#stopped + 1] = message
-        end
-    end
-    local player, cache =
-        new_test_player(prt.new_geometry(10), initial, { machine_cache_capacity = 1, anomaly_handler = handler })
+    local player, cache = new_test_player(
+        prt.new_geometry(10),
+        initial,
+        { machine_cache_capacity = 1, reporter = new_reporter(stopped, "execution_stopped") }
+    )
     for index, data in ipairs({ accepted, rejected, rejected, accepted, terminal, accepted }) do
         add_input(player, index - 1, fixture_input(data))
         assert(#stopped == (index >= 5 and 1 or 0), "terminal report repeated or acceptance/rejection reported")
         assert(initial.counts.live == #cache.entries + 1, "forward execution leaked a machine")
     end
-    assert(stopped[1] == "at input 4: application exception")
+    assert(
+        stopped[1].kind == "execution_stopped"
+            and stopped[1].epoch_input_offset == 4
+            and stopped[1].cause == "application exception"
+            and stopped[1].detail == "the machine stopped: application exception"
+    )
     assert(player.epoch_pair.machine:get_root_hash() == terminal, "an input ran after the machine stopped")
     player.event_handler.epoch_sealed(player, 6)
     assert(initial.counts.live == #cache.entries, "sealing kept the working machine")
@@ -1548,6 +1570,7 @@ if arg[1] then
         do
             local started <close> = prt.new_player(template_dapp_contract, {
                 driver = ephemeral_driver,
+                reporter = new_reporter(),
                 label = "template checkpoint",
                 previous_outputs_frontier = outputs_frontier,
             })
@@ -2874,17 +2897,28 @@ if arg[1] then
             machine_directory = template_directory,
             geometry = dapp_contract.geometry,
         }
-        local stopped = {}
-        local function handler(kind, message)
-            if kind == "execution_stopped" then
-                stopped[#stopped + 1] = message
-            end
+        -- The stops reported since the last call, and the reporter that keeps them
+        local stopped
+        local function new_stopped_reporter()
+            stopped = {}
+            return new_reporter(stopped, "execution_stopped")
         end
-        local forked = new_test_player(contract.geometry, template, { anomaly_handler = handler })
+        -- A stop at the first input, or one found when reopening, which does not know where the machine stopped
+        local function stopped_at_input()
+            return #stopped == 1
+                and stopped[1].epoch_input_offset == 0
+                and stopped[1].cause == terminal_causes[terminal]
+        end
+        local function stopped_before_reopening()
+            return #stopped == 1
+                and stopped[1].epoch_input_offset == nil
+                and stopped[1].detail == "the epoch reopened after its machine had stopped"
+        end
+        local forked = new_test_player(contract.geometry, template, { reporter = new_stopped_reporter() })
         assert(#stopped == 0, "construction reported a stop before processing an input")
         add_input(forked, 0, fixture_input(inputs[1]))
         assert(forked.epoch_stopped, terminal .. " template did not stop the epoch")
-        assert(#stopped == 1 and stopped[1] == "at input 0: " .. terminal_causes[terminal])
+        assert(stopped_at_input())
         forked.event_handler.epoch_sealed(forked, 1)
         assert(#stopped == 1, "sealing repeated the terminal report")
         local checkpoint_directory = temporary_directory .. "/stopped-checkpoint"
@@ -2898,35 +2932,33 @@ if arg[1] then
             end,
         })
         local _ <close>, epoch_directory = new_scope_epoch_directory()
-        stopped = {}
         do
             local stored <close> = new_stored_player(contract, "stopped", epoch_directory, {
                 checkpoint_directory = checkpoint_directory,
-                anomaly_handler = handler,
+                reporter = new_stopped_reporter(),
             })
             stored.event_handler.input_added(stored, 0, fixture_input(inputs[1]))
             assert(#stopped == 0, "queueing an input reported before execution")
             stored:run_pending_inputs()
-            assert(#stopped == 1 and stopped[1] == "at input 0: " .. terminal_causes[terminal])
+            assert(stopped_at_input())
         end
-        stopped = {}
         do
             local stored <close> = new_stored_player(contract, "reopened", epoch_directory, {
                 checkpoint_directory = checkpoint_directory,
-                anomaly_handler = handler,
+                reporter = new_stopped_reporter(),
             })
-            assert(#stopped == 1 and stopped[1] == "when reopening an already stopped epoch")
+            assert(stopped_before_reopening())
             stored.event_handler.input_added(stored, 0, fixture_input(inputs[1]))
             stored.event_handler.epoch_sealed(stored, 1)
             assert(stored.final_state_hash == forked.final_state_hash, terminal .. " stored seal differs from forked")
             assert(#stopped == 1, "redelivery or sealing repeated the restart report")
         end
         assert(fs.exists(checkpoint_directory), terminal .. " seal did not store the next checkpoint")
-        stopped = {}
-        local reopened <close> = new_stored_player(contract, "reopened", epoch_directory, { anomaly_handler = handler })
+        local reopened <close> =
+            new_stored_player(contract, "reopened", epoch_directory, { reporter = new_stopped_reporter() })
         assert(reopened.mcycle_forest and reopened.epoch_stopped, terminal .. " reopening lost the seal")
         assert(reopened.final_state_hash == forked.final_state_hash, terminal .. " reopening changed the final state")
-        assert(#stopped == 1 and stopped[1] == "when reopening an already stopped epoch")
+        assert(stopped_before_reopening())
     end
 
     -- Removing a finished epoch's files takes its checkpoint and epoch directory. Calling it again completes a
@@ -2999,13 +3031,11 @@ if arg[1] then
         }
         local terminal_inputs = { table.unpack(contract.inputs) }
         local stopped = {}
-        local function handler(kind, message)
-            if kind == "execution_stopped" then
-                stopped[#stopped + 1] = message
-            end
-        end
-        local player, terminal_cache =
-            new_test_player(contract.geometry, new_terminal_template(), { anomaly_handler = handler })
+        local player, terminal_cache = new_test_player(
+            contract.geometry,
+            new_terminal_template(),
+            { reporter = new_reporter(stopped, "execution_stopped") }
+        )
         seed_inputs(player, terminal_inputs)
         -- Force the stop at delivery itself, including native bundle collection
         -- that does not execute a preliminary zero-length builder run.
@@ -3050,7 +3080,7 @@ if arg[1] then
         local tree = new_mcycle_tree(player)
         assert(#stopped == (terminal == "empty" and 0 or 1), "terminal report repeated across later inputs")
         if terminal ~= "empty" then
-            assert(stopped[1] == "at input 0: " .. terminal_causes[terminal])
+            assert(stopped[1].epoch_input_offset == 0 and stopped[1].cause == terminal_causes[terminal])
         end
         assert(tree:get_root_hash() == expected, terminal .. " has the wrong fixed-point tail")
         local mcycle_last = (1 << contract.geometry.mcycle_height) - 1
@@ -3173,21 +3203,23 @@ do
     template:store(template_directory)
     template:destroy()
     local reports = {}
-    local function handler(kind, message)
-        reports[#reports + 1] = kind .. " " .. message
-    end
     local input = fixture_input("delegate input")
     local final_state
     do
-        local stored <close> = new_stored_player(contract, "delegate", epoch_directory, { anomaly_handler = handler })
+        local stored <close> =
+            new_stored_player(contract, "delegate", epoch_directory, { reporter = new_reporter(reports) })
         add_input(stored, 0, input)
         assert(
-            #reports == 1 and reports[1] == "delegate_call_voucher delegate-call voucher selector at input 0, output 0"
+            #reports == 1
+                and reports[1].kind == "delegate_call_voucher"
+                and reports[1].epoch_input_offset == 0
+                and reports[1].input_output_offset == 0
         )
         final_state = stored.epoch_pair.machine:get_root_hash()
     end
     for _, sealed in ipairs({ false, true }) do
-        local reopened <close> = new_stored_player(contract, "reopened", epoch_directory, { anomaly_handler = handler })
+        local reopened <close> =
+            new_stored_player(contract, "reopened", epoch_directory, { reporter = new_reporter(reports) })
         add_input(reopened, 0, input)
         if not sealed then
             local pair <close> = reopened:new_machine_pair_at_epoch_input_offset(0)
@@ -3210,37 +3242,27 @@ do
     end
 end
 
--- Constructor-time reports reach the supplied handler with their kind and message. A handler that raises
--- an error does not stop the player, which prints the anomaly instead, and construction finishes.
-for _, kind in ipairs({ "honest", "failing handler" }) do
+-- Constructor-time reports reach the supplied reporter
+do
     local machine = new_fake_machine(keccak("fixture initial"), nil, nil, keccak("wrong root"))
     local received = {}
-    local function handler(anomaly, message)
-        received[#received + 1] = anomaly .. " " .. message
-        if kind == "failing handler" then
-            error("injected handler failure", 0)
-        end
-    end
-    local stderr, printed = io.stderr, {}
-    io.stderr = { -- luacheck: ignore 122
-        write = function(_, text)
-            printed[#printed + 1] = text
-        end,
-    }
-    local started, player = pcall(new_test_player, nil, machine, { label = kind, anomaly_handler = handler })
-    io.stderr = stderr -- luacheck: ignore 122
-    assert(started, player)
+    local reporter = new_reporter(received)
+    local player = new_test_player(nil, machine, { reporter = reporter })
     getmetatable(player).__close(player)
-    assert(#received == 1 and received[1] == "outputs_merkle_root_mismatch at the epoch's start", kind)
-    assert(player.anomaly_handler == handler, "construction lost its anomaly handler")
-    if kind == "failing handler" then
-        assert(table.concat(printed):find("anomaly handler failed: injected handler failure", 1, true))
-    else
-        assert(#printed == 0, "a handled startup anomaly was also printed")
-    end
+    assert(
+        #received == 1
+            and received[1].kind == "outputs_merkle_root_mismatch"
+            and received[1].epoch_boundary == "start"
+            and received[1].epoch_input_offset == nil
+            and received[1].outputs_merkle_root == cartesi.tohex(keccak("wrong root"))
+            and received[1].detail:find("the outputs Merkle root at the epoch's start is ", 1, true) == 1,
+        "construction did not report the mismatch at the epoch's start"
+    )
+    assert(player.reporter == reporter, "construction lost its anomaly reporter")
 end
 
--- Stored players install the handler before both fresh initialization and reopening an active or sealed epoch.
+-- Stored players install the reporter before both fresh initialization and reopening an active or sealed epoch.
+-- An epoch reopened before its first input reports the mismatch at the epoch's start, where its machine is.
 do
     local template_directory = temporary_directory .. "/anomaly-template"
     local epoch_directory = fs.create_temporary_directory(temporary_directory, "anomaly-epoch-")
@@ -3266,16 +3288,19 @@ do
     }
     template:store(template_directory)
     template:destroy()
-    local received = {}
-    local function handler(kind, message)
-        received[#received + 1] = kind .. " " .. message
-    end
-    for _, message in ipairs({ "at the epoch's start", "at input 0", "at the epoch's end" }) do
-        received = {}
-        local player <close> = new_stored_player(contract, "startup", epoch_directory, { anomaly_handler = handler })
-        assert(#received == 1 and received[1] == "outputs_merkle_root_mismatch " .. message, message)
-        assert(player.anomaly_handler == handler, "reopening lost its anomaly handler")
-        if message == "at input 0" then
+    for index, point in ipairs({ "start", "start", "end" }) do
+        local received = {}
+        local reporter = new_reporter(received)
+        local player <close> = new_stored_player(contract, "startup", epoch_directory, { reporter = reporter })
+        assert(
+            #received == 1
+                and received[1].kind == "outputs_merkle_root_mismatch"
+                and received[1].epoch_boundary == point
+                and received[1].epoch_input_offset == nil,
+            "the mismatch was not reported at the epoch's " .. point
+        )
+        assert(player.reporter == reporter, "reopening lost its anomaly reporter")
+        if index == 2 then
             player.event_handler.epoch_sealed(player, 0)
         end
     end
@@ -3374,9 +3399,7 @@ do
                     epoch_directory = epoch_directory,
                     checkpoint_directory = next_checkpoint_directory,
                     previous_outputs_frontier = outputs_frontier,
-                    anomaly_handler = function(kind, message)
-                        received[#received + 1] = kind .. " " .. message
-                    end,
+                    reporter = new_reporter(received),
                 })
             end
             do
@@ -3388,7 +3411,7 @@ do
             assert(reopened.final_state_hash == template_hash, "the sealed epoch did not reopen")
             assert((reopened.outputs_frontier ~= nil) == given, "reopening gained or lost the outputs frontier")
         end
-        assert(#received == 0, "a player from the template reported " .. table.concat(received, ", "))
+        assert(#received == 0, "a player from the template reported " .. (received[1] and received[1].kind or ""))
         local _, next_outputs_frontier = prt.load_epoch_checkpoint(next_checkpoint_directory)
         assert((next_outputs_frontier ~= nil) == given, "the next checkpoint gained or lost the outputs frontier")
         remove_checkpoint(checkpoint_directory)
@@ -3401,9 +3424,7 @@ end
 do
     local player <close> = new_test_player()
     local received = {}
-    function player.anomaly_handler(kind, message)
-        received[#received + 1] = kind .. " " .. message
-    end
+    player.reporter = new_reporter(received)
     local attempts = 0
     local new_uarch_tree = player.new_uarch_tree
     local final_hash = keccak("recovered uarch claim")
@@ -3424,9 +3445,16 @@ do
         assert(commit(player, 0, 1) == "nothing", "a failed construction returned a claim")
     end
     assert(attempts == 2, "the failed uarch claim was not retried")
-    local expected = "uarch_claim_failed at input 0, period 1: "
-        .. "uarch reached its maximum cycle and cannot advance more uarch cycles"
-    assert(#received == 1 and received[1] == expected, "the uarch failure was not reported once")
+    local err = "uarch reached its maximum cycle and cannot advance more uarch cycles"
+    assert(
+        #received == 1
+            and received[1].kind == "uarch_claim_failed"
+            and received[1].epoch_input_offset == 0
+            and received[1].input_period_offset == 1
+            and received[1].error == err
+            and received[1].detail == "period 1: " .. err,
+        "the uarch failure was not reported once"
+    )
     for _ = 1, 2 do
         local claim = commit(player, 0, 1)
         assert(type(claim) == "table", "the failure suppressed a later claim")
