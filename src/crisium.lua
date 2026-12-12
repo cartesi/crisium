@@ -56,7 +56,7 @@ where options are:
     display crisium semantic version and exit.
 
   --rpc=<url>
-    the node's JSON-RPC endpoint. required.
+    the node's JSON-RPC endpoint, an http:// or https:// URL. required.
 
   --application=<address>
     the application's address, from which crisium discovers the consensus, the input box
@@ -156,7 +156,7 @@ where options are:
     status after every pass, each as one line of JSON. tests use it to wait for the players.
 
   --ws=<url>
-    the node's WebSocket endpoint, which pushes new block headers.
+    the node's WebSocket endpoint, a ws:// or wss:// URL, which pushes new block headers.
 
   --poll-interval=<seconds>
     how often crisium reads the tip when no new block header arrives (default: 1).

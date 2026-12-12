@@ -15,7 +15,8 @@ crisium was developed in cartesi/machine-emulator, under `doc/recipes`, and move
 ## Installing
 
 crisium needs the Cartesi Machine emulator with its Lua 5.4 bindings, at the version `dependencies.lock` pins, and
-the `dkjson` and LuaSocket Lua libraries. A validator also needs Foundry's `cast`, which signs its transactions.
+the `dkjson`, LuaSocket and LuaSec Lua libraries. A validator also needs Foundry's `cast`, which signs its
+transactions.
 
 ```sh
 make install PREFIX=/usr/local
@@ -72,6 +73,10 @@ headers, and still reads the tip once per `--poll-interval` in case it missed on
 option, and `crisium --version` prints the version. `crisium-avert.sh PID_FILE crisium ...` relaunches crisium
 whenever it exits.
 
+`--rpc` takes an `http://` or `https://` URL, and `--ws` a `ws://` or `wss://` URL. Over TLS, crisium checks that the
+node's certificate comes from a CA in the file `SSL_CERT_FILE` names, or else in the system's CA file, and that it
+names the URL's host.
+
 By default crisium prints each anomaly to stderr as `<label>: <kind> <message>`, where the message says where the
 anomaly occurred, such as `at epoch 7, input 1042: ...`, and what happened. With `--anomaly-handler=MODULE`, it calls
 the function the Lua module `MODULE` returns with each anomaly instead: a table with its `kind`, `label`, `epoch_number`
@@ -107,10 +112,11 @@ so an emulator whose uarch changed is tested with the step that matches it.
 
 | Target | Runs |
 | --- | --- |
-| `test` | The Lua checks, the check of Dave's ABIs, the release tarball test, the bridge, transaction, proof and player tests, and the smoke demo, for every commit |
+| `test` | The Lua checks, the check of Dave's ABIs, the release tarball test, the bridge, TLS, transaction, proof and player tests, and the smoke demo, for every commit |
 | `test-end-to-end` | The demo with disputes, with a restart and with a reorg, for changes to persistence or the bridge, and before releases |
 | `test-prt-bridge` | The demo with the current sources on the host, with only Anvil in the PRT image |
 | `test-prt-bridge-unit` | The bridge tests |
+| `test-tls` | The TLS tests, against a local node with a certificate from a CA the test makes |
 | `test-prt-transactions` | The transaction tests, on Anvil |
 | `test-prt-proofs` | The proof tests, on a chain of their own |
 | `test-player` | The player tests, with synthetic state and then against the fixture machines |

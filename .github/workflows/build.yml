@@ -94,6 +94,9 @@ jobs:
       - name: Bridge unit tests
         run: make test-prt-bridge-unit
 
+      - name: TLS tests
+        run: make test-tls
+
       - name: Transaction tests
         run: make test-prt-transactions
 

@@ -40,7 +40,7 @@ FROM machine-emulator-${MACHINE_EMULATOR_SOURCE} AS machine-emulator-package
 FROM ${DEBIAN_BASE} AS emulator
 COPY --from=machine-emulator-package /machine-emulator.deb /tmp/machine-emulator.deb
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    /tmp/machine-emulator.deb lua-dkjson lua-socket make \
+    /tmp/machine-emulator.deb lua-dkjson lua-socket lua-sec make \
     ca-certificates gcc-riscv64-unknown-elf=14.2.0+19 lua-check unzip wget && \
     rm -rf /var/lib/apt/lists/* /tmp/machine-emulator.deb
 RUN case "$(uname -m)" in \

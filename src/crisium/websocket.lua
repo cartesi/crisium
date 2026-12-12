@@ -4,6 +4,7 @@
 local socket = require("socket")
 local cartesi = require("cartesi")
 local json = require("dkjson")
+local transport = require("crisium.transport")
 local M = {}
 local methods = {}
 
@@ -81,7 +82,7 @@ local function fill(self, count, deadline)
     end
     self.tcp:settimeout(deadline and math.max(0, deadline - socket.gettime()) or nil)
     local data, err, partial = self.tcp:receive(count, self.frame)
-    assert(data or err == "timeout", err)
+    assert(data or transport.is_timeout(err), err)
     self.frame = data or partial
     return data ~= nil
 end
@@ -134,11 +135,13 @@ function M.new(tcp)
     return setmetatable({ tcp = tcp, frame = "", parts = {} }, { __index = methods })
 end
 
--- Opens a WebSocket to a ws:// URL.
+-- Opens a WebSocket to a ws:// or wss:// URL.
 function M.connect(url)
-    local host, port, path = assert(url:match("^ws://([^:/]+):?(%d*)(/?.*)$"))
-    port = tonumber(port) or 80
-    local tcp = assert(socket.connect(host, port))
+    local scheme, host, port, path = url:match("^(wss?)://([^:/]+):?(%d*)(/?.*)$")
+    assert(host, "unsupported WebSocket URL: " .. url)
+    local secure = scheme == "wss"
+    port = tonumber(port) or (secure and 443 or 80)
+    local tcp = transport.connect(host, port, secure)
     local key = cartesi.tobase64(random_bytes(16))
     assert(tcp:send(table.concat({
         "GET " .. (path ~= "" and path or "/") .. " HTTP/1.1",
@@ -166,7 +169,7 @@ end
 
 local subscription_methods = {}
 
--- Subscribes to the new block headers of the node at a ws:// URL.
+-- Subscribes to the new block headers of the node at a ws:// or wss:// URL.
 function M.new_head_subscription(url)
     local websocket = M.connect(url)
     websocket:send(json.encode({ jsonrpc = "2.0", id = 1, method = "eth_subscribe", params = { "newHeads" } }))
