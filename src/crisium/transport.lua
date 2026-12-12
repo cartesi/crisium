@@ -3,6 +3,8 @@
 -- certificate names the host.
 local socket = require("socket")
 local ssl = require("ssl")
+local errors = require("crisium.errors")
+local fatal_error = errors.fatal_error
 local M = {}
 
 -- Where the systems crisium runs on keep their CA certificates: Debian and Ubuntu, Fedora and RHEL, Alpine and
@@ -29,7 +31,7 @@ local function get_ca_file()
             return path
         end
     end
-    error("no CA certificates found: set SSL_CERT_FILE to a file of them", 0)
+    fatal_error(errors.EXIT_SETUP_ERROR, "no CA certificates found: set SSL_CERT_FILE to a file of them")
 end
 
 -- Whether a name from a certificate names the host. A wildcard stands for the whole leftmost label only.
@@ -84,14 +86,20 @@ function M.connect(host, port, secure, timeout)
         cafile = get_ca_file(),
     }))
     connection:sni(host)
+    -- A certificate crisium does not trust stays untrusted however often it reconnects, unlike a connection
+    -- that fails during the handshake.
     local connected, err = connection:dohandshake()
     if not connected then
         connection:close()
-        error("TLS handshake with " .. host .. " failed: " .. tostring(err), 0)
+        local message = "TLS handshake with " .. host .. " failed: " .. tostring(err)
+        if tostring(err):find("certificate verify failed", 1, true) then
+            fatal_error(errors.EXIT_SETUP_ERROR, message)
+        end
+        error(message, 0)
     end
     if not certifies_host(connection:getpeercertificate(), host) then
         connection:close()
-        error("the certificate of " .. host .. " does not name it", 0)
+        fatal_error(errors.EXIT_SETUP_ERROR, "the certificate of " .. host .. " does not name it")
     end
     return connection
 end

@@ -71,7 +71,16 @@ crisium observes inputs at the `finalized` block and dispute events four blocks 
 `--input-policy` and `--dispute-policy` choose otherwise. With `--ws=URL`, crisium waits for the node to push new block
 headers, and still reads the tip once per `--poll-interval` in case it missed one. `crisium --help` describes every
 option, and `crisium --version` prints the version. `crisium-avert.sh PID_FILE crisium ...` relaunches crisium
-whenever it exits.
+whenever it exits, waiting 1 second, twice as long after each run shorter than a minute, up to a minute.
+
+When relaunching cannot help, crisium exits with a code that says what the operator must fix, and `crisium-avert.sh`
+then stops with the same code. Code 3 (setup error) means crisium was launched wrong for the deployment, such as with
+an invalid option, a template or state directory of another application, chain or signer, or a TLS certificate
+crisium does not trust. Code 4 (state error) means crisium's own files are damaged, unreadable or of another format
+version, such as a corrupt journal or epoch directory. Code 5 (chain error) means the chain contradicts what crisium
+recorded, such as an epoch history that changed under the inputs crisium stored, or cannot accept a transaction
+crisium must send. Its last line on stderr, `crisium: <message>`, says why. Any other error exits 1, and
+`crisium-avert.sh` relaunches it.
 
 `--rpc` takes an `http://` or `https://` URL, and `--ws` a `ws://` or `wss://` URL. Without them, crisium reads the
 URLs from `CRISIUM_RPC` and `CRISIUM_WS`. A URL that carries a provider's API key belongs there, since every user of

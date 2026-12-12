@@ -5,6 +5,8 @@ local command = require("crisium.command")
 local rpc_client = require("crisium.rpc")
 local bridge = require("crisium.bridge")
 local prt = require("crisium.player")
+local errors = require("crisium.errors")
+local catch_fatal = require("catch-fatal")
 local geometry = prt.new_geometry(10)
 -- Budgets long enough that no test interaction falls behind, unless the test means it to.
 local budgets = { [0] = { commitment = 1000, response = 100 }, [1] = { commitment = 1000, response = 100 } }
@@ -48,7 +50,10 @@ do
         [0] = { log2step = geometry.uarch_height, height = geometry.mcycle_height },
         { log2step = 1, height = geometry.uarch_height },
     })
-    assert(not pcall(bridge.read_geometry, chain, abi, "factory"), "a uarch level with a stride was accepted")
+    assert(
+        catch_fatal(bridge.read_geometry, chain, abi, "factory") == errors.EXIT_SETUP_ERROR,
+        "a uarch level with a stride was accepted"
+    )
 end
 -- An mcycle bundle holds periods of a single input, so a period too long for one bundle per input is refused.
 do
@@ -398,8 +403,9 @@ assert(not pcall(command.run, { "sh", "-c", "exit 23" }))
 do
     local path = assert(package.searchpath("crisium", package.path))
     -- crisium fails with the message, given the arguments and the environment variables, which replace those
-    -- of the process that they name.
-    local function fails(arguments, message, variables)
+    -- of the process that they name. With an exit code, the failure is a fatal error that exits with it, and
+    -- without one an error that exits 1.
+    local function fails(arguments, message, code, variables)
         local environment = setmetatable({ arg = arguments }, { __index = _G })
         if variables then
             environment.os = setmetatable({
@@ -411,9 +417,19 @@ do
                 end,
             }, { __index = os })
         end
-        local ok, err = pcall(assert(loadfile(path, "t", environment)))
-        assert(not ok and tostring(err):find(message, 1, true), tostring(err))
-        return tostring(err)
+        local chunk = assert(loadfile(path, "t", environment))
+        local text
+        if code then
+            local exit_code
+            exit_code, text = catch_fatal(chunk)
+            assert(exit_code == code, "exit code " .. exit_code .. " instead of " .. code .. ": " .. text)
+        else
+            local ok, err = pcall(chunk)
+            assert(not ok, "crisium did not fail")
+            text = tostring(err)
+        end
+        assert(text:find(message, 1, true), text)
+        return text
     end
     -- --version-json reports the version make writes, and --help describes every option crisium accepts.
     local version = require("crisium.version")
@@ -430,27 +446,28 @@ do
         described = described + 1
     end
     assert(described >= 28, "the options were not found in crisium.lua")
-    fails({ "--anomaly-hanlder=alerts" }, "unrecognized option --anomaly-hanlder=alerts")
-    fails({ "--keep-epoch=2" }, "unrecognized option --keep-epoch=2")
-    fails({ "--anomaly-handler-extra=alerts" }, "unrecognized option --anomaly-handler-extra=alerts")
-    fails({ "--anomaly-handler=" }, "missing value for option --anomaly-handler")
-    fails({ "--anomaly-handler" }, "unrecognized option --anomaly-handler")
-    fails({ "--output-handler=" }, "missing value for option --output-handler")
-    fails({ "--rpc=" }, "missing value for option --rpc")
-    fails({ "positional" }, "unrecognized option positional")
-    fails({ "--warning-blocks=-1" }, "invalid number of warning blocks")
-    fails({ "--backlog-blocks=-1" }, "invalid number of backlog blocks")
-    fails({ "--machine-cache-capacity=0" }, "invalid machine cache capacity")
-    fails({ "--keep-epochs=1.5" }, "invalid number of kept epochs")
-    fails({ "--first-epoch=bad" }, "invalid first epoch")
-    fails({ "--bump-blocks=bad" }, "invalid fee bump interval")
-    fails({ "--bump-percent=bad" }, "invalid fee bump percent")
-    fails({ "--poll-interval=bad" }, "invalid poll interval")
-    fails({ "--input-policy=latest" }, "observation policy must be")
-    fails({ "--dispute-policy=-1" }, "observation policy must be")
-    fails({ "--mode=other" }, "invalid mode: other")
-    fails({ "--player=crisium.adversary.vandal" }, "a sentinel computes only honest claims")
-    fails({ "--player=" }, "missing value for option --player")
+    local EXIT_SETUP_ERROR = errors.EXIT_SETUP_ERROR
+    fails({ "--anomaly-hanlder=alerts" }, "unrecognized option --anomaly-hanlder=alerts", EXIT_SETUP_ERROR)
+    fails({ "--keep-epoch=2" }, "unrecognized option --keep-epoch=2", EXIT_SETUP_ERROR)
+    fails({ "--anomaly-handler-extra=alerts" }, "unrecognized option --anomaly-handler-extra=alerts", EXIT_SETUP_ERROR)
+    fails({ "--anomaly-handler=" }, "missing value for option --anomaly-handler", EXIT_SETUP_ERROR)
+    fails({ "--anomaly-handler" }, "unrecognized option --anomaly-handler", EXIT_SETUP_ERROR)
+    fails({ "--output-handler=" }, "missing value for option --output-handler", EXIT_SETUP_ERROR)
+    fails({ "--rpc=" }, "missing value for option --rpc", EXIT_SETUP_ERROR)
+    fails({ "positional" }, "unrecognized option positional", EXIT_SETUP_ERROR)
+    fails({ "--warning-blocks=-1" }, "invalid number of warning blocks", EXIT_SETUP_ERROR)
+    fails({ "--backlog-blocks=-1" }, "invalid number of backlog blocks", EXIT_SETUP_ERROR)
+    fails({ "--machine-cache-capacity=0" }, "invalid machine cache capacity", EXIT_SETUP_ERROR)
+    fails({ "--keep-epochs=1.5" }, "invalid number of kept epochs", EXIT_SETUP_ERROR)
+    fails({ "--first-epoch=bad" }, "invalid first epoch", EXIT_SETUP_ERROR)
+    fails({ "--bump-blocks=bad" }, "invalid fee bump interval", EXIT_SETUP_ERROR)
+    fails({ "--bump-percent=bad" }, "invalid fee bump percent", EXIT_SETUP_ERROR)
+    fails({ "--poll-interval=bad" }, "invalid poll interval", EXIT_SETUP_ERROR)
+    fails({ "--input-policy=latest" }, "observation policy must be", EXIT_SETUP_ERROR)
+    fails({ "--dispute-policy=-1" }, "observation policy must be", EXIT_SETUP_ERROR)
+    fails({ "--mode=other" }, "invalid mode: other", EXIT_SETUP_ERROR)
+    fails({ "--player=crisium.adversary.vandal" }, "a sentinel computes only honest claims", EXIT_SETUP_ERROR)
+    fails({ "--player=" }, "missing value for option --player", EXIT_SETUP_ERROR)
     -- All supported options pass dispatch, including values with '=' and fees outside Lua's range.
     -- No handler module or signer is loaded until the required options have been checked.
     fails({
@@ -483,16 +500,21 @@ do
         "--machine-cache-capacity=8",
         "--anomaly-handler=missing-handler",
         "--output-handler=missing-handler",
-    }, "missing --rpc")
-    fails({ "--rpc=http://localhost?key=value", "--mode=validator" }, "missing --application")
-    fails({ "--rpc=rpc", "--application=app", "--state=state", "--checkpoints=checkpoints" }, "missing --dave")
+    }, "missing --rpc", EXIT_SETUP_ERROR)
+    fails({ "--rpc=http://localhost?key=value", "--mode=validator" }, "missing --application", EXIT_SETUP_ERROR)
+    fails(
+        { "--rpc=rpc", "--application=app", "--state=state", "--checkpoints=checkpoints" },
+        "missing --dave",
+        EXIT_SETUP_ERROR
+    )
     -- Without --dave, crisium reads the ABIs from CRISIUM_DAVE_PATH, and --dave overrides it.
     local sentinel = { "--rpc=http://localhost", "--application=app", "--state=state", "--checkpoints=checkpoints" }
     local installed = { CRISIUM_DAVE_PATH = "installed" }
-    fails(sentinel, "installed/cartesi-rollups/contracts/out/Application.sol/Application.json", installed)
+    fails(sentinel, "installed/cartesi-rollups/contracts/out/Application.sol/Application.json", nil, installed)
     fails(
         { "--dave=given", table.unpack(sentinel) },
         "given/cartesi-rollups/contracts/out/Application.sol/Application.json",
+        nil,
         installed
     )
     -- Without --rpc, crisium reads the endpoint from CRISIUM_RPC, and --rpc overrides it. No chain listens, so
@@ -501,14 +523,17 @@ do
     local dave = "--dave=" .. (os.getenv("PRT_DAVE_DIR") or "/opt/dave")
     local storage = { "--application=app", "--state=state", "--checkpoints=checkpoints", dave }
     local unreachable = "http://127.0.0.1:1"
-    fails(storage, "connection refused", { CRISIUM_RPC = unreachable })
+    fails(storage, "connection refused", nil, { CRISIUM_RPC = unreachable })
     local secret = "secret://node/api-key"
-    fails({ "--rpc=" .. unreachable, table.unpack(storage) }, "connection refused", { CRISIUM_RPC = secret })
-    local refusal = fails(storage, "unsupported RPC URL", { CRISIUM_RPC = secret })
+    fails({ "--rpc=" .. unreachable, table.unpack(storage) }, "connection refused", nil, { CRISIUM_RPC = secret })
+    local refusal = fails(storage, "unsupported RPC URL", EXIT_SETUP_ERROR, { CRISIUM_RPC = secret })
     assert(not refusal:find("api-key", 1, true), "the refusal repeats the URL")
-    local _, websocket_refusal = pcall(require("crisium.websocket").connect, secret)
-    assert(tostring(websocket_refusal):find("unsupported WebSocket URL", 1, true), tostring(websocket_refusal))
-    assert(not tostring(websocket_refusal):find("api-key", 1, true), "the WebSocket refusal repeats the URL")
+    local websocket_code, websocket_refusal = catch_fatal(require("crisium.websocket").connect, secret)
+    assert(
+        websocket_code == EXIT_SETUP_ERROR and websocket_refusal:find("unsupported WebSocket URL", 1, true),
+        websocket_refusal
+    )
+    assert(not websocket_refusal:find("api-key", 1, true), "the WebSocket refusal repeats the URL")
     -- A validator loads its player module once the required options are present, before it initializes.
     local function validator_with(player)
         return {
@@ -523,8 +548,85 @@ do
             "--player=" .. player,
         }
     end
-    fails(validator_with("missing-player:1"), "module 'missing-player' not found")
-    fails(validator_with("crisium.ethereum"), "the player module must return a function")
+    fails(validator_with("missing-player:1"), "module 'missing-player' not found", EXIT_SETUP_ERROR)
+    fails(validator_with("crisium.ethereum"), "the player module must return a function", EXIT_SETUP_ERROR)
+end
+
+-- A transaction journal of another signer or chain stops crisium as a setup error, and one that is corrupt or of
+-- another version as a state error. Relaunching cannot fix either.
+do
+    local transactions = require("crisium.transactions")
+    local json = require("dkjson")
+    local chain = {
+        rpc = function(_, method)
+            if method == "eth_chainId" then
+                return "0x1"
+            end
+            return { hash = "0xgenesis" }
+        end,
+    }
+    local signer = { address = "0xalice" }
+    local path = os.tmpname()
+    local function opens(text)
+        local file = assert(io.open(path, "w"))
+        file:write(text)
+        file:close()
+        return catch_fatal(transactions.new, { chain = chain, path = path, signer = signer })
+    end
+    local journal = { version = 2, chain_id = "0x1", genesis = "0xgenesis", address = "0xalice", records = {} }
+    local function with(field, value)
+        local changed = setmetatable({ [field] = value }, { __index = journal })
+        return json.encode({
+            version = changed.version,
+            chain_id = changed.chain_id,
+            genesis = changed.genesis,
+            address = changed.address,
+            records = changed.records,
+        })
+    end
+    for _, case in ipairs({
+        { with("address", "0xbob"), errors.EXIT_SETUP_ERROR, "transaction journal belongs to another signer" },
+        { with("chain_id", "0x2"), errors.EXIT_SETUP_ERROR, "transaction journal chain mismatch" },
+        { with("version", 1), errors.EXIT_STATE_ERROR, "unsupported transaction journal version" },
+        { "{", errors.EXIT_STATE_ERROR, "invalid transaction journal" },
+        { with("records", { { candidates = {} } }), errors.EXIT_STATE_ERROR, "invalid journal" },
+    }) do
+        local code, message = opens(case[1])
+        assert(code == case[2] and message:find(case[3], 1, true), message)
+    end
+    os.remove(path)
+end
+
+-- crisium-avert.sh relaunches a player that exits 1, and stops with the code of each fatal error, which a
+-- relaunch would repeat.
+do
+    local avert = assert(package.searchpath("crisium", package.path)):gsub("crisium%.lua$", "crisium-avert.sh")
+    local directory = os.tmpname()
+    os.remove(directory)
+    command.run({ "mkdir", directory })
+    for _, code in ipairs({ errors.EXIT_SETUP_ERROR, errors.EXIT_STATE_ERROR, errors.EXIT_CHAIN_ERROR }) do
+        -- The player exits 1 on its first run and with the fatal code on its second.
+        local player = ("if [ -e %s/ran ]; then exit %d; fi; touch %s/ran; exit 1"):format(directory, code, directory)
+        -- The shell reports the supervisor's exit status, which os.execute does not report in every environment.
+        local status = command.run({
+            "sh",
+            "-c",
+            'bash "$1" "$2/pid" sh -c "$3" 2> "$2/log"; echo $?',
+            "--",
+            avert,
+            directory,
+            player,
+        })
+        local log = assert(io.open(directory .. "/log")):read("a")
+        assert(status == code .. "\n", "the supervisor did not stop with the fatal code: " .. log)
+        assert(log:find("status 1. Relaunching", 1, true), "the supervisor did not relaunch after status 1: " .. log)
+        assert(
+            log:find("status " .. code .. ", which a relaunch cannot fix", 1, true),
+            "the supervisor did not explain: " .. log
+        )
+        os.remove(directory .. "/ran")
+    end
+    command.run({ "rm", "-r", directory })
 end
 
 -- Scheduling uses emitted half-open block windows, including equality and
@@ -1264,11 +1366,12 @@ do
             second.input = cartesi.tohex("changed")
         end
         relaunched_append("inputbox", 1, second)
-        local polled, poll_failure = pcall(relaunched.poll, relaunched)
         if changed then
-            assert(not polled and tostring(poll_failure):find("epoch history changed", 1, true), tostring(poll_failure))
+            local code, message = catch_fatal(relaunched.poll, relaunched)
+            assert(code == errors.EXIT_CHAIN_ERROR and message:find("epoch history changed", 1, true), message)
             assert(#delivered == 1, "an input that changed across a relaunch was delivered")
         else
+            local polled, poll_failure = pcall(relaunched.poll, relaunched)
             assert(polled, tostring(poll_failure))
             assert(
                 #delivered == 2 and delivered[2] == "4" and delivered.paths[2] == calls.paths[2],
@@ -1289,7 +1392,10 @@ for _, field in ipairs({
     local mismatched = seal_event()
     mismatched[field] = field:match("^input") and 99 or eth.zero
     append("consensus", 2, mismatched)
-    assert(not pcall(session.poll, session) and not calls.sealed, "mismatched epoch seal was accepted")
+    assert(
+        catch_fatal(session.poll, session) == errors.EXIT_CHAIN_ERROR and not calls.sealed,
+        "mismatched epoch seal was accepted"
+    )
 end
 do
     local session, calls, append, input_event = accumulating()
@@ -1597,13 +1703,16 @@ for _, past_limit in ipairs({ false, true }) do
     local sealed = seal_event()
     sealed.inputIndexUpperBound = 3 + limit + (past_limit and 1 or 0)
     append("consensus", 2, sealed)
-    local polled = pcall(session.poll, session)
-    assert(#delivered == 1 and delivered[1] == limit - 1, "an input past the epoch's limit was delivered")
     if past_limit then
-        assert(not polled and not delivered.sealed, "a seal past the epoch's input limit was accepted")
+        assert(
+            catch_fatal(session.poll, session) == errors.EXIT_CHAIN_ERROR,
+            "a seal past the epoch's input limit was accepted"
+        )
+        assert(not delivered.sealed, "a seal past the epoch's input limit sealed the player")
     else
-        assert(polled and delivered.sealed == limit, "the capped seal was refused")
+        assert(pcall(session.poll, session) and delivered.sealed == limit, "the capped seal was refused")
     end
+    assert(#delivered == 1 and delivered[1] == limit - 1, "an input past the epoch's limit was delivered")
 end
 -- Depths count successors. Consensus tags use the node's block, and an
 -- unavailable tag must never silently fall back to latest.
@@ -1621,7 +1730,10 @@ do
     assert(source:head("safe") == 30 and source:head("finalized") == 20)
     assert(rpc_client.policy("12") == 12)
     for _, invalid in ipairs({ -1, 1.5, "latest", "-1", "1.5", "4foo", false }) do
-        assert(not pcall(rpc_client.policy, invalid), "invalid observation policy accepted")
+        assert(
+            catch_fatal(rpc_client.policy, invalid) == errors.EXIT_SETUP_ERROR,
+            "invalid observation policy accepted"
+        )
     end
     local rpc = source.rpc
     function source:rpc(method, args)
@@ -1650,7 +1762,7 @@ do
     session:poll()
     assert(#calls == 1)
     pending.blockHash = "reorg"
-    assert(not pcall(session.poll, session), "reorg beyond input policy was accepted")
+    assert(catch_fatal(session.poll, session) == errors.EXIT_CHAIN_ERROR, "reorg beyond input policy was accepted")
 end
 
 -- Tick scheduling must not mistake a delayed observation for the current

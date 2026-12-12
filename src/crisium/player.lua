@@ -25,6 +25,8 @@ local hash_tree = require("cartesi.hash-tree")
 local fs = require("cartesi.filesystem")
 local util = require("cartesi.util")
 local durable_driver = require("crisium.durable-driver")
+local errors = require("crisium.errors")
+local fatal_assert, fatal_error = errors.fatal_assert, errors.fatal_error
 
 local remove_leftover_stored_machine = durable_driver.remove_leftover_stored_machine
 
@@ -1425,12 +1427,20 @@ end
 function event_handler.epoch_sealed(self, input_count)
     -- A relaunched player's listener delivers the seal again, which must cover the inputs that ran.
     if self.mcycle_forest then
-        assert(input_count == nil or input_count == self.input_count, "sealed input count mismatch")
+        fatal_assert(
+            errors.EXIT_CHAIN_ERROR,
+            input_count == nil or input_count == self.input_count,
+            "sealed input count mismatch"
+        )
         return
     end
     -- The claim covers every input delivered
     self:run_pending_inputs()
-    assert(input_count == nil or input_count == self.input_count, "sealed input count mismatch")
+    fatal_assert(
+        errors.EXIT_CHAIN_ERROR,
+        input_count == nil or input_count == self.input_count,
+        "sealed input count mismatch"
+    )
     local pair <close> = assert(self.epoch_pair, "epoch is not open")
     self.epoch_pair = nil
     self.outputs_merkle_root_proof = get_outputs_merkle_root_proof(pair.machine)
@@ -1648,14 +1658,16 @@ end
 -- Check readiness at the current cycle, so halt takes precedence over manual yield as in the CLI.
 -- Inspect the yield header without reading an output payload, and require pristine uarch state.
 local function assert_rolling_template(machine)
-    assert(
+    fatal_assert(
+        errors.EXIT_SETUP_ERROR,
         is_yielded_manual(machine:run(machine:read_reg("mcycle")))
             and machine:read_reg("htif_tohost_dev") == cartesi.HTIF_DEV_YIELD
             and machine:read_reg("htif_tohost_cmd") == cartesi.HTIF_YIELD_CMD_MANUAL
             and machine:read_reg("htif_tohost_reason") == cartesi.HTIF_YIELD_MANUAL_REASON_RX_ACCEPTED,
         "initial machine is not waiting on an rx-accepted manual yield"
     )
-    assert(
+    fatal_assert(
+        errors.EXIT_SETUP_ERROR,
         machine:get_node_hash(cartesi.UARCH_STATE_START_ADDRESS, cartesi.UARCH_STATE_LOG2_SIZE)
             == cartesi.UARCH_PRISTINE_STATE_HASH,
         "initial machine uarch state is not pristine"
@@ -1665,14 +1677,26 @@ end
 -- Reopens a cache stored by store_machine_cache, with its policy state and entries.
 local function load_machine_cache(driver, directory, path)
     local stored = cartesi.fromjson(fs.read_file(path))
-    assert(#stored.entries > 0, "machine cache has no entries")
+    fatal_assert(errors.EXIT_STATE_ERROR, #stored.entries > 0, "machine cache has no entries")
     local cache <close> = new_empty_machine_cache(driver, directory, stored.capacity)
     cache.input_gap = stored.input_gap
     cache.replace_cursor = stored.replace_cursor
     cache.last_epoch_input_offset = stored.last_epoch_input_offset
-    assert(math.type(cache.input_gap) == "integer" and cache.input_gap > 0, "invalid machine cache input gap")
-    assert(math.type(cache.replace_cursor) == "integer", "invalid machine cache replace cursor")
-    assert(math.type(cache.last_epoch_input_offset) == "integer", "invalid machine cache input offset")
+    fatal_assert(
+        errors.EXIT_STATE_ERROR,
+        math.type(cache.input_gap) == "integer" and cache.input_gap > 0,
+        "invalid machine cache input gap"
+    )
+    fatal_assert(
+        errors.EXIT_STATE_ERROR,
+        math.type(cache.replace_cursor) == "integer",
+        "invalid machine cache replace cursor"
+    )
+    fatal_assert(
+        errors.EXIT_STATE_ERROR,
+        math.type(cache.last_epoch_input_offset) == "integer",
+        "invalid machine cache input offset"
+    )
     for i, stored_entry in ipairs(stored.entries) do
         local epoch_input_offset = stored_entry.epoch_input_offset
         local entry = driver.load_saved_machine(
@@ -1953,11 +1977,16 @@ local function store_first_epoch_checkpoint(
         outputs_merkle_root = machine:read_memory(CMIO_TX_BUFFER_ADDRESS, WORD_SIZE)
         template_hash = machine:get_root_hash()
     end
-    assert(template_hash == expected_hash, "the template machine does not have the expected hash")
+    fatal_assert(
+        errors.EXIT_SETUP_ERROR,
+        template_hash == expected_hash,
+        "the template machine does not have the expected hash"
+    )
     local outputs_frontier
     if outputs_frontier_path then
         outputs_frontier = load_outputs_frontier(outputs_frontier_path)
-        assert(
+        fatal_assert(
+            errors.EXIT_SETUP_ERROR,
             hash_tree.frontier_get_root_hash(outputs_frontier) == outputs_merkle_root,
             "the outputs frontier does not have the template's outputs Merkle root"
         )
@@ -2004,7 +2033,7 @@ local function clear_epoch_directory(directory)
     local names = fs.list_directory(directory)
     for _, name in ipairs(names) do
         if not EPOCH_NAMES[name] and not is_epoch_file(name) then
-            error("epoch directory holds a file its layout does not create: " .. name)
+            fatal_error(errors.EXIT_STATE_ERROR, "epoch directory holds a file its layout does not create: " .. name)
         end
     end
     for _, name in ipairs(names) do
@@ -2128,11 +2157,12 @@ local function reopen_epoch_directory(self, state_text)
     local directory = self.epoch_directory
     local driver = self.driver
     local state = cartesi.fromjson(state_text, "EpochState", EPOCH_STATE_SCHEMAS)
-    assert(state.version == 7, "unsupported epoch state version")
+    fatal_assert(errors.EXIT_STATE_ERROR, state.version == 7, "unsupported epoch state version")
     -- An epoch without an outputs frontier records no initial outputs Merkle root
     local initial_outputs_merkle_root = self.previous_outputs_frontier
         and cartesi.tohex(hash_tree.frontier_get_root_hash(self.previous_outputs_frontier))
-    assert(
+    fatal_assert(
+        errors.EXIT_STATE_ERROR,
         state.initial_outputs_merkle_root == initial_outputs_merkle_root,
         "the epoch directory continues a different output history"
     )
@@ -2140,7 +2170,8 @@ local function reopen_epoch_directory(self, state_text)
     self.machine_cache = load_machine_cache(driver, directory, directory .. "/" .. state.machine_cache)
     -- The cache's first entry is the epoch's initial machine, which it never evicts. Checking it before
     -- anything else leaves a mismatched directory untouched.
-    assert(
+    fatal_assert(
+        errors.EXIT_STATE_ERROR,
         self.machine_cache.entries[1].root_hash == self.dapp_contract.initial_state_hash,
         "the epoch directory starts from a different machine"
     )
@@ -2163,7 +2194,8 @@ local function reopen_epoch_directory(self, state_text)
     end
     if self.previous_outputs_frontier then
         self.outputs_frontier = load_outputs_frontier(directory .. "/" .. state.outputs_frontier)
-        assert(
+        fatal_assert(
+            errors.EXIT_STATE_ERROR,
             hash_tree.frontier_get_leaf_count(self.outputs_frontier)
                 == hash_tree.frontier_get_leaf_count(self.previous_outputs_frontier) + self.output_count,
             "the outputs frontier does not match the output count"
@@ -2261,16 +2293,21 @@ end
 -- Restore the public bootstrap inputs, leaving machine ownership to the player.
 local function load_epoch_checkpoint(directory)
     local manifest = cartesi.fromjson(fs.read_file(directory .. "/epoch.json"))
-    assert(manifest.version == 2, "unsupported player checkpoint version")
+    fatal_assert(errors.EXIT_STATE_ERROR, manifest.version == 2, "unsupported player checkpoint version")
     -- A checkpoint without an outputs frontier has no output count
     local frontier
     if manifest.output_count ~= nil then
-        assert(
+        fatal_assert(
+            errors.EXIT_STATE_ERROR,
             math.type(manifest.output_count) == "integer" and manifest.output_count >= 0,
             "invalid checkpoint output count"
         )
         frontier = load_outputs_frontier(directory .. "/outputs-frontier.json")
-        assert(hash_tree.frontier_get_leaf_count(frontier) == manifest.output_count, "checkpoint output count mismatch")
+        fatal_assert(
+            errors.EXIT_STATE_ERROR,
+            hash_tree.frontier_get_leaf_count(frontier) == manifest.output_count,
+            "checkpoint output count mismatch"
+        )
     end
     return {
         initial_state_hash = cartesi.fromhex(manifest.final_state_hash),

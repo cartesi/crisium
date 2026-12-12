@@ -8,6 +8,8 @@ local rpc_client = require("crisium.rpc")
 local bridge = require("crisium.bridge")
 local log_history = require("crisium.log-history")
 local util = require("cartesi.util")
+local errors = require("crisium.errors")
+local fatal_assert = errors.fatal_assert
 local M = {}
 
 -- The player, the listener and the bridge of an epoch report their anomalies to its reporter. Each anomaly is a
@@ -121,7 +123,8 @@ function methods:poll()
         return nil
     end
     for i = 1, math.min(#logs, #self.applied) do
-        assert(
+        fatal_assert(
+            errors.EXIT_CHAIN_ERROR,
             self.applied[i] == log_history.key(logs[i]),
             "epoch history changed, so restart from a matching checkpoint"
         )
@@ -147,7 +150,11 @@ function methods:poll()
                 local epoch_input_offset = index - self.input_begin
                 local path = self.input_directory .. "/" .. epoch_input_offset .. ".bin"
                 if fs.exists(path) then
-                    assert(fs.read_file(path) == data, "epoch history changed, so restart from a matching checkpoint")
+                    fatal_assert(
+                        errors.EXIT_CHAIN_ERROR,
+                        fs.read_file(path) == data,
+                        "epoch history changed, so restart from a matching checkpoint"
+                    )
                 else
                     fs.write_durable_file(data, path)
                     fs.sync_directory(self.input_directory)
@@ -165,13 +172,23 @@ function methods:poll()
             and eth.small(event.epochNumber) == self.epoch
         then
             assert(not self.dispute, "epoch sealed twice")
-            assert(event.initialMachineStateHash == self.initial_hash, "sealed initial state differs from checkpoint")
-            assert(
+            fatal_assert(
+                errors.EXIT_CHAIN_ERROR,
+                event.initialMachineStateHash == self.initial_hash,
+                "sealed initial state differs from checkpoint"
+            )
+            fatal_assert(
+                errors.EXIT_CHAIN_ERROR,
                 event.outputsMerkleRoot == self.previous_outputs_merkle_root,
                 "sealed output history differs from checkpoint"
             )
-            assert(eth.small(event.inputIndexLowerBound) == self.input_begin, "sealed lower input bound mismatch")
-            assert(
+            fatal_assert(
+                errors.EXIT_CHAIN_ERROR,
+                eth.small(event.inputIndexLowerBound) == self.input_begin,
+                "sealed lower input bound mismatch"
+            )
+            fatal_assert(
+                errors.EXIT_CHAIN_ERROR,
                 eth.small(event.inputIndexUpperBound) == self.input_begin + #self.input_paths,
                 "sealed input count mismatch"
             )
