@@ -35,6 +35,8 @@ local log_history = require("crisium.log-history")
 local bridge = require("crisium.bridge")
 local websocket = require("crisium.websocket")
 local version = require("crisium.version")
+local errors = require("crisium.errors")
+local fatal_assert = errors.fatal_assert
 
 local function print_help()
     print([=[
@@ -287,7 +289,11 @@ local options = {
     {
         "--mode=",
         function(_, _, value)
-            assert(value == "sentinel" or value == "validator", "invalid mode: " .. value)
+            fatal_assert(
+                errors.EXIT_SETUP_ERROR,
+                value == "sentinel" or value == "validator",
+                "invalid mode: " .. value
+            )
             cmdline.mode = value
         end,
         "string",
@@ -329,7 +335,7 @@ local options = {
         "--warning-blocks=",
         function(_, _, value)
             local number = math.tointeger(tonumber(value))
-            assert(number and number >= 0, "invalid number of warning blocks")
+            fatal_assert(errors.EXIT_SETUP_ERROR, number and number >= 0, "invalid number of warning blocks")
             cmdline.warning_blocks = number
         end,
         "number",
@@ -338,7 +344,7 @@ local options = {
         "--backlog-blocks=",
         function(_, _, value)
             local number = math.tointeger(tonumber(value))
-            assert(number and number >= 0, "invalid number of backlog blocks")
+            fatal_assert(errors.EXIT_SETUP_ERROR, number and number >= 0, "invalid number of backlog blocks")
             cmdline.backlog_blocks = number
         end,
         "number",
@@ -347,7 +353,7 @@ local options = {
         "--machine-cache-capacity=",
         function(_, _, value)
             local number = math.tointeger(tonumber(value))
-            assert(number and number > 0, "invalid machine cache capacity")
+            fatal_assert(errors.EXIT_SETUP_ERROR, number and number > 0, "invalid machine cache capacity")
             cmdline.machine_cache_capacity = number
         end,
         "number",
@@ -370,7 +376,7 @@ local options = {
         "--keep-epochs=",
         function(_, _, value)
             local number = math.tointeger(tonumber(value))
-            assert(number and number >= 0, "invalid number of kept epochs")
+            fatal_assert(errors.EXIT_SETUP_ERROR, number and number >= 0, "invalid number of kept epochs")
             cmdline.keep_epochs = number
         end,
         "number",
@@ -393,7 +399,7 @@ local options = {
         "--first-epoch=",
         function(_, _, value)
             local number = math.tointeger(tonumber(value))
-            assert(number and number >= 0, "invalid first epoch")
+            fatal_assert(errors.EXIT_SETUP_ERROR, number and number >= 0, "invalid first epoch")
             cmdline.first_epoch = number
         end,
         "number",
@@ -401,14 +407,16 @@ local options = {
     {
         "--bump-blocks=",
         function(_, _, value)
-            cmdline.bump_blocks = assert(math.tointeger(tonumber(value)), "invalid fee bump interval")
+            cmdline.bump_blocks =
+                fatal_assert(errors.EXIT_SETUP_ERROR, math.tointeger(tonumber(value)), "invalid fee bump interval")
         end,
         "number",
     },
     {
         "--bump-percent=",
         function(_, _, value)
-            cmdline.bump_percent = assert(math.tointeger(tonumber(value)), "invalid fee bump percent")
+            cmdline.bump_percent =
+                fatal_assert(errors.EXIT_SETUP_ERROR, math.tointeger(tonumber(value)), "invalid fee bump percent")
         end,
         "number",
     },
@@ -450,7 +458,7 @@ local options = {
     {
         "--poll-interval=",
         function(_, _, value)
-            cmdline.poll_interval = assert(tonumber(value), "invalid poll interval")
+            cmdline.poll_interval = fatal_assert(errors.EXIT_SETUP_ERROR, tonumber(value), "invalid poll interval")
         end,
         "number",
     },
@@ -468,7 +476,7 @@ local function try_named_option(option, argument)
     if name:sub(-1) == "=" then
         if argument:sub(1, #name) == name then
             local value = argument:sub(#name + 1)
-            assert(#value > 0, "missing value for option " .. name:sub(1, -2))
+            fatal_assert(errors.EXIT_SETUP_ERROR, #value > 0, "missing value for option " .. name:sub(1, -2))
             handler(hint, argument, value)
             return true
         end
@@ -489,33 +497,37 @@ for _, argument in ipairs(arg) do
             break
         end
     end
-    assert(matched, "unrecognized option " .. argument)
+    fatal_assert(errors.EXIT_SETUP_ERROR, matched, "unrecognized option " .. argument)
 end
 local validator = cmdline.mode == "validator"
 local required = { "rpc", "application", "state", "checkpoints", "dave" }
 if validator then
     table.move({ "keystore", "password_file" }, 1, 2, #required + 1, required)
 else
-    assert(cmdline.player_module == nil, "a sentinel computes only honest claims")
+    fatal_assert(errors.EXIT_SETUP_ERROR, cmdline.player_module == nil, "a sentinel computes only honest claims")
 end
 for _, name in ipairs(required) do
-    assert(cmdline[name], "missing --" .. name:gsub("_", "-"))
+    fatal_assert(errors.EXIT_SETUP_ERROR, cmdline[name], "missing --" .. name:gsub("_", "-"))
 end
 -- Only a validator signs, so only it loads the signer
 local signing = validator and require("crisium.signer")
 local label = cmdline.label or (validator and "honest" or "sentinel")
-local anomaly_handler = cmdline.anomaly_handler and require(cmdline.anomaly_handler)
-assert(
-    anomaly_handler == nil or type(anomaly_handler) == "function",
-    "the anomaly handler module must return a function"
-)
-local output_handler = cmdline.output_handler and require(cmdline.output_handler)
-assert(output_handler == nil or type(output_handler) == "function", "the output handler module must return a function")
-local new_replacement_player = cmdline.player_module and require(cmdline.player_module)
-assert(
-    new_replacement_player == nil or type(new_replacement_player) == "function",
-    "the player module must return a function"
-)
+-- The function a module an option names returns, or nil without the option.
+local function load_function(module, role)
+    if not module then
+        return nil
+    end
+    local _, loaded = fatal_assert(errors.EXIT_SETUP_ERROR, pcall(require, module))
+    fatal_assert(
+        errors.EXIT_SETUP_ERROR,
+        type(loaded) == "function",
+        "the " .. role .. " module must return a function"
+    )
+    return loaded
+end
+local anomaly_handler = load_function(cmdline.anomaly_handler, "anomaly handler")
+local output_handler = load_function(cmdline.output_handler, "output handler")
+local new_replacement_player = load_function(cmdline.player_module, "player")
 
 -- With PRT_PROFILE=yes, the player times its RPC calls by method, log decoding, each player
 -- handler, and its listener polls and bridge ticks. Its status carries the totals.
@@ -561,13 +573,18 @@ end
 local app = cmdline.application:lower()
 local consensus = call(app, "getOutputsMerkleRootValidator", "(address)"):lower()
 local input_box = call(consensus, "getInputBox", "(address)"):lower()
-assert(call(consensus, "getApplicationContract", "(address)"):lower() == app, "consensus serves another application")
+fatal_assert(
+    errors.EXIT_SETUP_ERROR,
+    call(consensus, "getApplicationContract", "(address)"):lower() == app,
+    "consensus serves another application"
+)
 local factory = call(consensus, "getTournamentFactory", "(address)"):lower()
 local first_block = eth.small(call(consensus, "getDeploymentBlockNumber", "(uint256)"))
 local input_box_block = eth.small(call(input_box, "getDeploymentBlockNumber", "(uint256)"))
 local staging_period = eth.small(call(consensus, "getClaimStagingPeriod", "(uint256)"))
 local state_transition = call(factory, "stateTransition", "(address)"):lower()
-assert(
+fatal_assert(
+    errors.EXIT_SETUP_ERROR,
     chain:call(state_transition, evmu.encode_calldata_hex("UARCH_PRISTINE_STATE_HASH()", {}))
         == cartesi.tohex(cartesi.UARCH_PRISTINE_STATE_HASH),
     "emulator and Solidity pristine uarch hashes differ"
@@ -601,7 +618,7 @@ local first_epoch = math.max(cmdline.first_epoch, oldest_checkpoint or 0)
 -- Epoch 0 starts from the application's template. crisium stores its checkpoint from the stored machine in
 -- --template, which must hold the template the application names.
 if first_epoch == 0 and not new_replacement_player and not fs.exists(cmdline.checkpoints .. "/epoch-0") then
-    assert(cmdline.template, "epoch 0 has no checkpoint, so crisium needs --template")
+    fatal_assert(errors.EXIT_SETUP_ERROR, cmdline.template, "epoch 0 has no checkpoint, so crisium needs --template")
     if not fs.exists(cmdline.checkpoints) then
         fs.create_directory(cmdline.checkpoints)
     end
@@ -626,7 +643,11 @@ end
 local function remove_input_directory(directory)
     local names = fs.list_directory(directory)
     for _, name in ipairs(names) do
-        assert(name:match("^%d+%.bin$") or name:find(".tmp.", 1, true), "input directory holds a stray file: " .. name)
+        fatal_assert(
+            errors.EXIT_STATE_ERROR,
+            name:match("^%d+%.bin$") or name:find(".tmp.", 1, true),
+            "input directory holds a stray file: " .. name
+        )
     end
     for _, name in ipairs(names) do
         fs.remove_file(directory .. "/" .. name)
@@ -639,7 +660,7 @@ end
 if fs.exists(input_root) then
     for _, name in ipairs(fs.list_directory(input_root)) do
         local number = math.tointeger(tonumber(name:match("^epoch%-(%d+)$")))
-        assert(number, "input root holds a stray name: " .. name)
+        fatal_assert(errors.EXIT_STATE_ERROR, number, "input root holds a stray name: " .. name)
         if number < first_epoch then
             remove_input_directory(input_root .. "/" .. name)
         end
@@ -728,7 +749,11 @@ local function open_epochs()
         end
         local dapp, outputs_frontier, manifest = prt.load_epoch_checkpoint(checkpoint_directory)
         if next_epoch == 0 then
-            assert(manifest.final_state_hash:lower() == template_hash, "epoch 0's checkpoint is not the template")
+            fatal_assert(
+                errors.EXIT_SETUP_ERROR,
+                manifest.final_state_hash:lower() == template_hash,
+                "epoch 0's checkpoint is not the template"
+            )
         end
         -- A checkpoint has an outputs frontier only if epoch 0's has one, so the first one tells for all
         if next_epoch == first_epoch and not outputs_frontier then
@@ -955,7 +980,7 @@ while true do
             if status then
                 send_status(status)
             end
-            assert(not passed.result.terminal, passed.result.terminal)
+            fatal_assert(errors.EXIT_STATE_ERROR, not passed.result.terminal, passed.result.terminal)
             local dispute = followed.listener.dispute
             if dispute and dispute.finished then
                 remove_epoch(i)

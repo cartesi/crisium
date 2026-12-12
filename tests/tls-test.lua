@@ -4,14 +4,17 @@
 local transport = require("crisium.transport")
 local rpc_client = require("crisium.rpc")
 local websocket = require("crisium.websocket")
+local errors = require("crisium.errors")
+local catch_fatal = require("catch-fatal")
 
 local port, trust = tonumber(arg[1]), arg[2]
 
--- A request through crisium's client of the node at the URL fails with the message.
+-- A request through crisium's client of the node at the URL ends crisium with a setup error and the
+-- message, since reconnecting cannot make crisium trust the certificate.
 local function assert_refused(url, message)
     local chain = rpc_client.new(url)
-    local ok, err = pcall(chain.rpc, chain, "eth_chainId")
-    assert(not ok and tostring(err):find(message, 1, true), url .. " was not refused: " .. tostring(err))
+    local code, printed = catch_fatal(chain.rpc, chain, "eth_chainId")
+    assert(code == errors.EXIT_SETUP_ERROR and printed:find(message, 1, true), url .. " was not refused: " .. printed)
 end
 
 if trust == "untrusted" then

@@ -5,6 +5,8 @@ local json = require("dkjson")
 local fs = require("cartesi.filesystem")
 local eth = require("crisium.ethereum")
 local evmu = require("cartesi.evmu")
+local errors = require("crisium.errors")
+local fatal_assert = errors.fatal_assert
 local M = {}
 local methods = {}
 
@@ -84,8 +86,16 @@ local function nonce_record(state, nonce)
         return nil
     end
     local index = nonce - state.first_nonce + 1
-    assert(index >= 1, "signer nonce moved before its journal; stop and reconcile the account")
-    assert(index <= #state.records + 1, "exclusive signer nonce was consumed outside its journal")
+    fatal_assert(
+        errors.EXIT_CHAIN_ERROR,
+        index >= 1,
+        "signer nonce moved before its journal; stop and reconcile the account"
+    )
+    fatal_assert(
+        errors.EXIT_CHAIN_ERROR,
+        index <= #state.records + 1,
+        "exclusive signer nonce was consumed outside its journal"
+    )
     return state.records[index]
 end
 
@@ -179,7 +189,11 @@ function methods:submit(intent, observation)
     local nonce = self:nonce({ blockHash = block.hash, requireCanonical = true })
     local record = nonce_record(state, nonce)
     if not state.first_nonce then
-        assert(self:nonce("pending") == nonce, "exclusive signer already has untracked pending transactions")
+        fatal_assert(
+            errors.EXIT_CHAIN_ERROR,
+            self:nonce("pending") == nonce,
+            "exclusive signer already has untracked pending transactions"
+        )
     end
     local previous = record and record.candidates[#record.candidates]
     if not intent and not previous then
@@ -258,7 +272,7 @@ function methods:submit(intent, observation)
     -- the estimate and inclusion, since creating a match costs less than the action that creates it. A job
     -- whose previous transaction ran out of gas anyway doubles that transaction's limit.
     local estimate, gas_limit = eth.small(assert(gas)), eth.small(block.gasLimit)
-    assert(estimate <= gas_limit, "estimated transaction exceeds block gas limit")
+    fatal_assert(errors.EXIT_CHAIN_ERROR, estimate <= gas_limit, "estimated transaction exceeds block gas limit")
     gas = math.min(math.max(estimate * 2, (exhausted_gas or 0) * 2), gas_limit)
     local candidate = {
         chain_id = state.chain_id,
@@ -351,15 +365,32 @@ function M.new(args)
         local data = file:read("a")
         file:close()
         local state, position, err = json.decode(data)
-        assert(not err and state and not data:sub(position):find("%S"), "invalid transaction journal")
-        assert(state.version == 2, "unsupported transaction journal version")
-        assert(state.chain_id == chain_id and state.genesis == genesis, "transaction journal chain mismatch")
-        assert(state.address == self.address, "transaction journal belongs to another signer")
-        assert(type(state.records) == "table" and (state.first_nonce ~= nil or #state.records == 0), "invalid journal")
+        fatal_assert(
+            errors.EXIT_STATE_ERROR,
+            not err and state and not data:sub(position):find("%S"),
+            "invalid transaction journal"
+        )
+        fatal_assert(errors.EXIT_STATE_ERROR, state.version == 2, "unsupported transaction journal version")
+        fatal_assert(
+            errors.EXIT_SETUP_ERROR,
+            state.chain_id == chain_id and state.genesis == genesis,
+            "transaction journal chain mismatch"
+        )
+        fatal_assert(
+            errors.EXIT_SETUP_ERROR,
+            state.address == self.address,
+            "transaction journal belongs to another signer"
+        )
+        fatal_assert(
+            errors.EXIT_STATE_ERROR,
+            type(state.records) == "table" and (state.first_nonce ~= nil or #state.records == 0),
+            "invalid journal"
+        )
         for index, record in ipairs(state.records) do
-            assert(#record.candidates > 0, "invalid nonce journal")
+            fatal_assert(errors.EXIT_STATE_ERROR, #record.candidates > 0, "invalid nonce journal")
             for _, candidate in ipairs(record.candidates) do
-                assert(
+                fatal_assert(
+                    errors.EXIT_STATE_ERROR,
                     candidate.nonce == state.first_nonce + index - 1 and candidate.chain_id == chain_id,
                     "invalid journal candidate"
                 )
@@ -367,7 +398,7 @@ function M.new(args)
         end
         self.state = state
     else
-        assert(open_code == 2, "cannot read transaction journal")
+        fatal_assert(errors.EXIT_STATE_ERROR, open_code == 2, "cannot read transaction journal")
         self.state = { version = 2, chain_id = chain_id, genesis = genesis, address = self.address, records = {} }
     end
     return self

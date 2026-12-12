@@ -8,6 +8,8 @@
 local cartesi = require("cartesi")
 local fs = require("cartesi.filesystem")
 local util = require("cartesi.util")
+local errors = require("crisium.errors")
+local fatal_assert = errors.fatal_assert
 
 -- The stored backup machine of the machine loaded from directory.
 local function get_backup_directory(directory)
@@ -88,7 +90,7 @@ end
 local function new_stored_machine(state_hash, directory, runtime)
     local machine <close> = cartesi.new()
     machine:load(directory, runtime, cartesi.SHARING_ALL)
-    assert(machine:get_root_hash() == state_hash, "stored machine hash mismatch")
+    fatal_assert(errors.EXIT_STATE_ERROR, machine:get_root_hash() == state_hash, "stored machine hash mismatch")
     return machine:move()
 end
 
@@ -242,7 +244,8 @@ local function restore_stored_machine(machine_directory, root_hash)
     end
     -- The backup machine stays until a synced copy of the machine replaces it
     remove_leftover_stored_machine(temporary_directory)
-    assert(
+    fatal_assert(
+        errors.EXIT_STATE_ERROR,
         rebuild_clone(machine_directory, temporary_directory) == root_hash,
         "the stored machine does not match its state"
     )

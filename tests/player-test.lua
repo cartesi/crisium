@@ -11,6 +11,8 @@ local fs = require("cartesi.filesystem")
 local prt = require("crisium.player")
 local ephemeral_driver = require("crisium.ephemeral-driver")
 local durable_driver = require("crisium.durable-driver")
+local errors = require("crisium.errors")
+local catch_fatal = require("catch-fatal")
 
 local temporary_directory = fs.create_temporary_directory(os.getenv("TMPDIR") or "/tmp", "cartesi-prt-test-")
 local _ <close> = setmetatable({}, {
@@ -1706,7 +1708,7 @@ if arg[1] then
             contents_hash = template:get_root_hash()
         end
         assert(contents_hash ~= initial_state_hash, "changing the template RAM kept its hash")
-        local stored = pcall(
+        local code = catch_fatal(
             prt.store_first_epoch_checkpoint,
             template_directory,
             dapp_contract.geometry,
@@ -1714,7 +1716,7 @@ if arg[1] then
             initial_state_hash
         )
         assert(
-            not stored and not fs.exists(checkpoint_directory),
+            code == errors.EXIT_SETUP_ERROR and not fs.exists(checkpoint_directory),
             "a template whose contents differ from its cached hash tree was accepted"
         )
     end
@@ -1836,8 +1838,9 @@ if arg[1] then
         fs.create_directory(epoch_directory .. "/forests")
         fs.write_file("ledger", epoch_directory .. "/forests/ledger")
         fs.write_file("other", foreign_path)
-        local removed, failure = pcall(prt.remove_epoch_files, temporary_directory .. "/no-checkpoint", epoch_directory)
-        assert(not removed and tostring(failure):find("layout does not create: z-other", 1, true))
+        local code, message =
+            catch_fatal(prt.remove_epoch_files, temporary_directory .. "/no-checkpoint", epoch_directory)
+        assert(code == errors.EXIT_STATE_ERROR and message:find("layout does not create: z-other", 1, true), message)
         assert(fs.exists(epoch_directory .. "/forests/ledger"), "a rejected directory lost a file")
         fs.remove_file(epoch_directory .. "/forests/ledger")
         fs.remove_file(foreign_path)
@@ -1983,7 +1986,7 @@ if arg[1] then
         do
             local stored <close> = new_stored_player(dapp_contract, "stored", epoch_directory)
             stored.machine_cache.entries[1].root_hash = keccak("wrong entry")
-            assert(not pcall(stored.new_machine_pair_at_epoch_input_offset, stored, 0))
+            assert(catch_fatal(stored.new_machine_pair_at_epoch_input_offset, stored, 0) == errors.EXIT_STATE_ERROR)
             local layout = list_epoch_directory(epoch_directory)
             assert(layout == stored_layout(0), "a failed temporary pair left " .. layout)
         end
@@ -2047,9 +2050,9 @@ if arg[1] then
             reopened.event_handler.epoch_sealed(reopened, 1)
         end
         local reopened <close> = new_stored_player(dapp_contract, "replaced", epoch_directory)
-        local kept, failure = pcall(reopened.event_handler.epoch_sealed, reopened, 2)
+        local code, message = catch_fatal(reopened.event_handler.epoch_sealed, reopened, 2)
         assert(
-            not kept and failure:find("sealed input count mismatch", 1, true),
+            code == errors.EXIT_CHAIN_ERROR and message:find("sealed input count mismatch", 1, true),
             "a sealed epoch accepted another count"
         )
         reopened.event_handler.input_added(reopened, 0, input_files[1])
@@ -2328,9 +2331,9 @@ if arg[1] then
         local old_state, replacements = state:gsub('"version": 7', '"version": 6', 1)
         assert(replacements == 1, "epoch state did not record its new layout version")
         fs.write_file(old_state, state_path)
-        local loaded_old, failure = pcall(new_stored_player, dapp_contract, "old layout", epoch_directory)
+        local code, message = catch_fatal(new_stored_player, dapp_contract, "old layout", epoch_directory)
         fs.write_file(state, state_path)
-        assert(not loaded_old and tostring(failure):find("unsupported epoch state version", 1, true))
+        assert(code == errors.EXIT_STATE_ERROR and message:find("unsupported epoch state version", 1, true), message)
         -- Reopening a directory for another initial machine fails and leaves the directory untouched.
         local other_contract = {
             initial_state_hash = cartesi.keccak256("other initial machine"),
@@ -2338,9 +2341,8 @@ if arg[1] then
             geometry = dapp_contract.geometry,
         }
         local listing = table.concat(fs.list_directory(epoch_directory), ",")
-        local loaded_other
-        loaded_other, failure = pcall(new_stored_player, other_contract, "other machine", epoch_directory)
-        assert(not loaded_other and tostring(failure):find("starts from a different machine", 1, true))
+        code, message = catch_fatal(new_stored_player, other_contract, "other machine", epoch_directory)
+        assert(code == errors.EXIT_STATE_ERROR and message:find("starts from a different machine", 1, true), message)
         assert(table.concat(fs.list_directory(epoch_directory), ",") == listing, "a rejected directory changed")
         assert(fs.read_file(state_path) == state, "a rejected directory changed its state")
     end
@@ -3393,7 +3395,7 @@ do
     template:store(template_directory)
     template:destroy()
     local geometry = prt.new_geometry(10)
-    local stored = pcall(
+    local code = catch_fatal(
         prt.store_first_epoch_checkpoint,
         template_directory,
         geometry,
@@ -3401,7 +3403,10 @@ do
         template_hash,
         other_frontier_path
     )
-    assert(not stored and not fs.exists(checkpoint_directory), "a frontier of other outputs was accepted")
+    assert(
+        code == errors.EXIT_SETUP_ERROR and not fs.exists(checkpoint_directory),
+        "a frontier of other outputs was accepted"
+    )
     for _, given in ipairs({ true, false }) do
         prt.store_first_epoch_checkpoint(
             template_directory,

@@ -27,6 +27,9 @@ the crisium of machine-emulator v0.23.0.
 - Added the `--outputs-frontier` option, the frontier of the outputs a template already commits to
 - Added the `--output-handler` option, which calls a function with each output of each accepted input
 - Added `https://` URLs to `--rpc` and `wss://` URLs to `--ws`, which need LuaSec
+- Added the exit codes 3, 4 and 5, for setup, state and chain errors that relaunching crisium cannot fix, on which
+  `crisium-avert.sh` stops
+- Added a backoff to `crisium-avert.sh`, from 1 second up to a minute
 - Added `CRISIUM_RPC` and `CRISIUM_WS`, which hold the endpoints when `--rpc` and `--ws` are absent, so that a URL
   with an API key stays off the command line
 - Added the `falling_behind_dispute` anomaly, reported when a commitment or a move takes longer than the budget of

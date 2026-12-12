@@ -5,6 +5,8 @@ local transactions = require("crisium.transactions")
 local json = require("dkjson")
 local fs = require("cartesi.filesystem")
 local evmu = require("cartesi.evmu")
+local errors = require("crisium.errors")
+local catch_fatal = require("catch-fatal")
 local chain = rpc_client.new(os.getenv("PRT_RPC_URL") or "http://127.0.0.1:8545")
 local signer = signing.new("wallets/player-0", "wallets/password")
 local destination = "0x0000000000000000000000000000000000000001"
@@ -409,9 +411,12 @@ do
     assert(submit(manager, intent()).published)
     mine()
     rpc("anvil_setNonce", { signer.address, "0x2" })
-    assert(not pcall(manager.pending, manager, signer.address), "pending accepted an unowned nonce")
-    assert(not pcall(manager.idle, manager), "idle accepted an unowned nonce")
-    assert(not pcall(submit, manager, intent()), "submission accepted an unowned nonce")
+    assert(
+        catch_fatal(manager.pending, manager, signer.address) == errors.EXIT_CHAIN_ERROR,
+        "pending accepted an unowned nonce"
+    )
+    assert(catch_fatal(manager.idle, manager) == errors.EXIT_CHAIN_ERROR, "idle accepted an unowned nonce")
+    assert(catch_fatal(submit, manager, intent()) == errors.EXIT_CHAIN_ERROR, "submission accepted an unowned nonce")
 end
 
 -- A provider error in the preflight simulation or the gas estimate stops the submission, so it is never

@@ -10,6 +10,8 @@ local fs = require("cartesi.filesystem")
 local hash_tree = require("cartesi.hash-tree")
 local util = require("cartesi.util")
 local prt = require("crisium.player")
+local errors = require("crisium.errors")
+local fatal_assert = errors.fatal_assert
 local M = {}
 local methods = {}
 
@@ -1290,7 +1292,7 @@ local function read_levels(chain, abi, factory)
         return evmu.decode_abi(types, cartesi.fromhex(assert(chain:call(factory, abi:calldata(name, arguments)))))
     end
     local level_count = eth.small(view("tournamentLevelCount", {}, "(uint64)")[1])
-    assert(level_count == 2, "the factory does not have two tournament levels")
+    fatal_assert(errors.EXIT_SETUP_ERROR, level_count == 2, "the factory does not have two tournament levels")
     local levels = {}
     for level = 0, 1 do
         local parameters = view("tournamentParameters", { level }, "(uint64,uint64,uint64,uint64,uint64,uint64)")
@@ -1318,7 +1320,8 @@ end
 function M.read_geometry(chain, abi, factory)
     local levels = read_levels(chain, abi, factory)
     local geometry = prt.new_geometry(levels[1].height - cartesi.ROLLUP_LOG2_MAX_UARCH_CYCLES_PER_MCYCLE)
-    assert(
+    fatal_assert(
+        errors.EXIT_SETUP_ERROR,
         levels[0].height == geometry.mcycle_height
             and levels[0].log2step == geometry.uarch_height
             and levels[1].height == geometry.uarch_height

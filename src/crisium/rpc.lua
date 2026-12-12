@@ -4,6 +4,8 @@ local socket = require("socket")
 local evmu = require("cartesi.evmu")
 local util = require("cartesi.util")
 local transport = require("crisium.transport")
+local errors = require("crisium.errors")
+local fatal_assert = errors.fatal_assert
 
 local M = {}
 local methods = {}
@@ -109,7 +111,8 @@ function M.policy(value)
     if type(value) == "string" and value:match("^%d+$") then
         value = tonumber(value)
     end
-    assert(
+    fatal_assert(
+        errors.EXIT_SETUP_ERROR,
         value == "safe" or value == "finalized" or (math.type(value) == "integer" and value >= 0),
         "observation policy must be a nonnegative block depth, safe, or finalized"
     )
@@ -171,7 +174,11 @@ function M.new(url, timeout)
     assert(type(url) == "string")
     local scheme, host, port, path = url:match("^(https?)://([^:/]+):?(%d*)(/?.*)$")
     -- The URL may carry an API key, so the error leaves it out.
-    assert(host, "unsupported RPC URL: crisium needs http://host[:port][/path] or https://")
+    fatal_assert(
+        errors.EXIT_SETUP_ERROR,
+        host,
+        "unsupported RPC URL: crisium needs http://host[:port][/path] or https://"
+    )
     local secure = scheme == "https"
     port = tonumber(port) or (secure and 443 or 80)
     return setmetatable({

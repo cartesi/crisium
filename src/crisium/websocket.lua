@@ -5,6 +5,8 @@ local socket = require("socket")
 local cartesi = require("cartesi")
 local json = require("dkjson")
 local transport = require("crisium.transport")
+local errors = require("crisium.errors")
+local fatal_assert = errors.fatal_assert
 local M = {}
 local methods = {}
 
@@ -139,7 +141,11 @@ end
 function M.connect(url)
     local scheme, host, port, path = url:match("^(wss?)://([^:/]+):?(%d*)(/?.*)$")
     -- The URL may carry an API key, so the error leaves it out.
-    assert(host, "unsupported WebSocket URL: crisium needs ws://host[:port][/path] or wss://")
+    fatal_assert(
+        errors.EXIT_SETUP_ERROR,
+        host,
+        "unsupported WebSocket URL: crisium needs ws://host[:port][/path] or wss://"
+    )
     local secure = scheme == "wss"
     port = tonumber(port) or (secure and 443 or 80)
     local tcp = transport.connect(host, port, secure)

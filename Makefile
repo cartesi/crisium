@@ -298,6 +298,7 @@ CRISIUM_TO_LUA_PATH= \
     src/crisium/durable-driver.lua \
     src/crisium/ephemeral-driver.lua \
     src/crisium/epoch.lua \
+    src/crisium/errors.lua \
     src/crisium/ethereum.lua \
     src/crisium/log-history.lua \
     src/crisium/player.lua \
