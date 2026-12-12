@@ -509,8 +509,10 @@ end
 
 -- Scheduling uses emitted half-open block windows, including equality and
 -- asymmetric leaf expiry. These expected verbs do not use contract clock math.
-local one = { label = "one", player = {}, signer = { address = "alice" }, claims = { root = { root = "one" } } }
-local two = { label = "two", player = {}, signer = { address = "bob" }, claims = { root = { root = "two" } } }
+local one =
+    { label = "one", player = {}, reporter = {}, signer = { address = "alice" }, claims = { root = { root = "one" } } }
+local two =
+    { label = "two", player = {}, reporter = {}, signer = { address = "bob" }, claims = { root = { root = "two" } } }
 -- Each player has its own bridge, and each bridge also derives the cleanup jobs.
 local function new_scheduler(fixture, cleanup)
     local scheduler = bridge.new({
@@ -523,6 +525,7 @@ local function new_scheduler(fixture, cleanup)
         factory = "factory",
         consensus = "consensus",
         player = fixture.player,
+        reporter = fixture.reporter,
         signer = fixture.signer,
         label = fixture.label,
         cleanup = cleanup,
@@ -704,6 +707,7 @@ local reader = bridge.new({
     epoch = evmu.bint(0),
     initial_hash = hash,
     player = one.player,
+    reporter = one.reporter,
     signer = one.signer,
     label = one.label,
 })
@@ -830,6 +834,7 @@ do
         epoch = evmu.bint(0),
         initial_hash = hash,
         player = one.player,
+        reporter = one.reporter,
         signer = one.signer,
         label = one.label,
         retirement_policy = 3,
@@ -867,6 +872,25 @@ assert(ready_at(30) == "")
 -- InputBox and consensus logs share an ordered stream. Inputs delivered after
 -- the seal cannot enter this player's epoch, and replay cannot deliver twice.
 local epoch = require("crisium.epoch")
+-- A reporter of epoch 7 that keeps the anomalies it receives in reports
+local function new_reporter(reports)
+    return epoch.new_reporter({
+        label = "test",
+        epoch = 7,
+        input_begin = 0,
+        handler = function(anomaly)
+            reports[#reports + 1] = anomaly
+        end,
+    })
+end
+-- The kind and message of each anomaly from the first on, as the default handler prints them after the label
+local function get_report_lines(reports, first)
+    local lines = {}
+    for i = first, #reports do
+        lines[#lines + 1] = reports[i].kind .. " " .. reports[i].message
+    end
+    return lines
+end
 local fs = require("cartesi.filesystem")
 -- Each listener writes its inputs to a directory of its own under input_root, removed at the end.
 local input_root = fs.create_temporary_directory(os.getenv("TMPDIR") or "/tmp", "crisium-bridge-test-")
@@ -947,6 +971,7 @@ local function accumulating(policy, first_input_block, input_directory)
         initial_hash = hash,
         previous_outputs_merkle_root = hash,
         player = player,
+        reporter = epoch.new_reporter({ label = "fixture", epoch = 2, input_begin = 3 }),
         signer = {},
         label = "fixture",
         first_input_block = first_input_block,
@@ -1072,8 +1097,8 @@ do
     function player.get_pending_input_count()
         return #calls - ran
     end
-    function player.report_anomaly(_, kind, fmt, ...)
-        reports[#reports + 1] = { kind = kind, message = string.format(fmt, ...) }
+    function session.reporter.handler(anomaly)
+        reports[#reports + 1] = anomaly
     end
     append("inputbox", 0, input_event(3))
     session.chain.tip = 50
@@ -1091,10 +1116,18 @@ do
     assert(#reports == 0, "the backlog was measured from a newer input")
     session:check_backlog(115)
     session:check_backlog(116)
+    -- The reporter turns the offset of the oldest pending input into its index in the application
+    local report = reports[1]
     assert(
         #reports == 1
-            and reports[1].kind == "falling_behind_inputs"
-            and reports[1].message == "at epoch 2, input 1: 2 inputs pending, the oldest delivered 64 blocks ago",
+            and report.kind == "falling_behind_inputs"
+            and report.label == "fixture"
+            and report.epoch_number == 2
+            and report.input_index == 4
+            and report.epoch_input_offset == nil
+            and report.pending_input_count == 2
+            and report.waited_blocks == 64
+            and report.message == "at epoch 2, input 4: 2 inputs pending, the oldest delivered 64 blocks ago",
         "the backlog was not reported once"
     )
     ran = 2
@@ -1107,9 +1140,44 @@ do
     session:check_backlog(117)
     assert(
         #reports == 2
-            and reports[2].message == "at epoch 2, input 3: 1 inputs pending, the oldest delivered 64 blocks ago",
+            and reports[2].message == "at epoch 2, input 6: 1 inputs pending, the oldest delivered 64 blocks ago",
         "a new backlog was not reported"
     )
+end
+-- Without a handler, the reporter prints each anomaly as its label, kind and message. A handler that raises an
+-- error does not stop the layer that reported, and the reporter prints the anomaly with the handler's error.
+for _, failing in ipairs({ false, true }) do
+    local received = {}
+    local reporter = epoch.new_reporter({
+        label = "fixture",
+        epoch = 2,
+        input_begin = 3,
+        handler = failing and function(anomaly)
+            received[#received + 1] = anomaly
+            error("injected handler failure", 0)
+        end or nil,
+    })
+    local stderr, printed = io.stderr, {}
+    io.stderr = { -- luacheck: ignore 122
+        write = function(_, text)
+            printed[#printed + 1] = text
+        end,
+    }
+    local reported = pcall(reporter.report_anomaly, reporter, {
+        kind = "execution_stopped",
+        detail = "the machine stopped: machine halted",
+        epoch_input_offset = 1,
+        cause = "machine halted",
+    })
+    io.stderr = stderr -- luacheck: ignore 122
+    assert(reported, "a failing handler stopped the reporting layer")
+    local line = "fixture: execution_stopped at epoch 2, input 4: the machine stopped: machine halted"
+    if failing then
+        assert(#received == 1 and received[1].message == "at epoch 2, input 4: the machine stopped: machine halted")
+        assert(table.concat(printed) == line .. " (anomaly handler failed: injected handler failure)\n")
+    else
+        assert(table.concat(printed) == line .. "\n", "an anomaly without a handler was not printed")
+    end
 end
 -- A relaunched listener delivers every input again, from the files the one before it wrote, and stops
 -- when the chain no longer holds what a file holds.
@@ -1192,6 +1260,7 @@ for _, submitter in ipairs({ "alice", "bob" }) do
         factory = "factory",
         consensus = "consensus",
         player = {},
+        reporter = {},
         signer = { address = "alice" },
         label = "retiring",
         epoch = 2,
@@ -1262,11 +1331,8 @@ do
         root = "root",
         factory = "factory",
         consensus = "consensus",
-        player = {
-            report_anomaly = function(_, kind, fmt, ...)
-                reports[#reports + 1] = kind .. " " .. string.format(fmt, ...)
-            end,
-        },
+        player = {},
+        reporter = new_reporter(reports),
         label = "sentinel",
         warning_blocks = 3,
         seal_block = 0,
@@ -1306,14 +1372,17 @@ do
     end
     local expected_reports = {
         [5] = {},
-        [6] = { "deadline_near advanceMatch at root: its window closes at block 10" },
+        [6] = { "deadline_near at epoch 7, tournament root: advanceMatch: its window closes at block 10" },
         [7] = {},
-        [9] = { "missed_deadline advanceMatch at root: its window closed at block 10" },
+        [9] = { "missed_deadline at epoch 7, tournament root: advanceMatch: its window closed at block 10" },
         [16] = {},
-        [17] = { "stalled_action eliminateMatchByTimeout at root: due since block 15" },
+        [17] = { "stalled_action at epoch 7, tournament root: eliminateMatchByTimeout: due since block 15" },
         -- The move is overdue once the observed head, 4 blocks behind the tip, reaches block 1 + 100
         [104] = {},
-        [105] = { "action_overdue advanceMatch at root: due since block 1, past its budget of 100 blocks" },
+        [105] = {
+            "action_overdue at epoch 7, tournament root: advanceMatch: due since block 1, "
+                .. "past its budget of 100 blocks",
+        },
     }
     -- The sentinel asks to observe the next block at which a report could first apply
     local next_blocks = { [5] = 6, [6] = 9, [7] = 9, [9] = 17, [16] = 17, [17] = 105, [104] = 105, [105] = nil }
@@ -1324,7 +1393,7 @@ do
         assert(not published, "a sentinel published")
         assert(next_block == next_blocks[tip], "unexpected sentinel next block at tip " .. tip)
         assert(
-            table.concat(reports, "\n", first) == table.concat(expected_reports[tip], "\n"),
+            table.concat(get_report_lines(reports, first), "\n") == table.concat(expected_reports[tip], "\n"),
             "unexpected sentinel reports at tip " .. tip
         )
     end
@@ -1342,11 +1411,8 @@ do
         root = "root",
         factory = "factory",
         consensus = "consensus",
-        player = {
-            report_anomaly = function(_, kind, fmt, ...)
-                reports[#reports + 1] = kind .. " " .. string.format(fmt, ...)
-            end,
-        },
+        player = {},
+        reporter = new_reporter(reports),
         label = "sentinel",
         cleanup = false,
         seal_block = 12,
@@ -1387,9 +1453,15 @@ do
     local expected_reports = {
         [20] = {},
         [36] = {},
-        [37] = { "action_overdue joinTournament at root: due since block 20, past its budget of 13 blocks" },
+        [37] = {
+            "action_overdue at epoch 7, tournament root: joinTournament: due since block 20, "
+                .. "past its budget of 13 blocks",
+        },
         [61] = {},
-        [62] = { "action_overdue joinTournament at inner: due since block 15, past its budget of 43 blocks" },
+        [62] = {
+            "action_overdue at epoch 7, tournament inner: joinTournament: due since block 15, "
+                .. "past its budget of 43 blocks",
+        },
         [63] = {},
     }
     -- After the reports, the next is deadline_near, once the root join's window closes within 10 blocks of 1002
@@ -1400,7 +1472,7 @@ do
         local _, _, next_block = sentinel:watch()
         assert(next_block == next_blocks[tip], "unexpected sentinel next block at tip " .. tip)
         assert(
-            table.concat(reports, "\n", first) == table.concat(expected_reports[tip], "\n"),
+            table.concat(get_report_lines(reports, first), "\n") == table.concat(expected_reports[tip], "\n"),
             "unexpected sentinel reports at tip " .. tip
         )
     end
@@ -1554,6 +1626,7 @@ do
         factory = "factory",
         consensus = "consensus",
         player = {},
+        reporter = {},
         signer = signer,
         label = "test",
     })
@@ -1629,6 +1702,7 @@ do
         factory = "factory",
         consensus = "consensus",
         player = {},
+        reporter = {},
         signer = signer,
         label = "test",
     })
@@ -1747,6 +1821,7 @@ do
         factory = "factory",
         consensus = "consensus",
         player = player,
+        reporter = {},
         signer = { address = "alice" },
         label = "replacement",
         transactions = {},
@@ -1824,9 +1899,6 @@ do
         end
         return response
     end
-    function player.report_anomaly(_, kind, format, ...)
-        reports[#reports + 1] = { kind = kind, message = string.format(format, ...) }
-    end
     local root = {
         address = "root",
         creation = creation,
@@ -1864,6 +1936,7 @@ do
             consensus = "consensus",
             epoch = 2,
             player = player,
+            reporter = new_reporter(reports),
             signer = { address = "alice" },
             label = "paused",
             transactions = {},
@@ -1884,7 +1957,10 @@ do
     assert(client.claims.root.root == expected.root, "the paused computation built another claim")
     assert(
         reports[1].kind == "falling_behind_dispute"
-            and reports[1].message == "at epoch 2: commit_mcycle_claim has run for 5 blocks, past its budget of 5",
+            and reports[1].event_handler_name == "commit_mcycle_claim"
+            and reports[1].elapsed_blocks == 5
+            and reports[1].budget == 5
+            and reports[1].message == "at epoch 7: commit_mcycle_claim has run for 5 blocks, past its budget of 5",
         "unexpected falling_behind_dispute report"
     )
     client = new_client()
@@ -1962,9 +2038,6 @@ do
     end
     local function new_client(sentinel)
         local player = { event_handler = {}, reports = {}, builds = 0 }
-        function player.report_anomaly(_, kind, fmt, ...)
-            player.reports[#player.reports + 1] = { kind = kind, message = string.format(fmt, ...) }
-        end
         function player.event_handler.commit_mcycle_claim()
             player.builds = player.builds + 1
             return mcycle_response
@@ -1983,6 +2056,7 @@ do
             factory = "factory",
             consensus = "consensus",
             player = player,
+            reporter = new_reporter(player.reports),
             signer = not sentinel and { address = "alice" } or nil,
             label = "restarted",
             transactions = not sentinel and {} or nil,
@@ -2014,8 +2088,16 @@ do
     absent:update_claims(new_view("bob", "other root", "other child"))
     assert(not absent.claims.root and not absent.claims.child, "a join of another commitment bound a claim")
     local report = absent.player.reports[1]
+    local unjoined_message = "at epoch 7, tournament root: local commitment "
+        .. root_claim.root
+        .. " was not joined before its window closed at block 1"
     assert(
-        #absent.player.reports == 1 and report.kind == "unjoined_claim" and report.message == "at tournament root",
+        #absent.player.reports == 1
+            and report.kind == "unjoined_claim"
+            and report.tournament == "root"
+            and report.local_commitment == root_claim.root
+            and report.deadline_block == 1
+            and report.message == unjoined_message,
         "the unjoined claim was not reported once"
     )
 
@@ -2061,12 +2143,18 @@ do
                     assert(
                         #reports == (sentinel and 2 or 1)
                             and reports[1].kind == "unjoined_claim"
-                            and reports[1].message == "at tournament " .. missing,
+                            and reports[1].tournament == missing,
                         "the closed window was not reported once"
                     )
-                    local missed = "joinTournament at " .. missing .. ": its window closed at block 10"
+                    local missed = "at epoch 7, tournament "
+                        .. missing
+                        .. ": joinTournament: its window closed at block 10"
                     assert(
-                        not sentinel or reports[2].kind == "missed_deadline" and reports[2].message == missed,
+                        not sentinel
+                            or reports[2].kind == "missed_deadline"
+                                and reports[2].action == "joinTournament"
+                                and reports[2].deadline_block == 10
+                                and reports[2].message == missed,
                         "a sentinel did not report the missed join once"
                     )
                 end
@@ -2097,6 +2185,7 @@ do
             name = "CommitmentJoined",
             address = address,
             commitment = commitment,
+            finalStateHash = "final of " .. commitment,
             submitter = "bob",
             log = { blockHash = block_hash, logIndex = index },
         }
@@ -2119,11 +2208,28 @@ do
         local reports = running.player.reports
         assert(#reports == 2, "conflicts were missed or reported more than once")
         for index, address in ipairs({ "root", "child" }) do
-            local root = address == "root" and root_claim.root or child_claim.root
-            assert(reports[index].kind == "conflicting_claim")
+            local claim = address == "root" and root_claim or child_claim
+            local conflict = reports[index]
             assert(
-                reports[index].message
-                    == "at " .. address .. ": observed other " .. address .. ", locally computed " .. root
+                conflict.kind == "conflicting_claim"
+                    and conflict.tournament == address
+                    and conflict.commitment == "other " .. address
+                    and conflict.final_state_hash == "final of other " .. address
+                    and conflict.submitter == "bob"
+                    and conflict.local_commitment == claim.root
+                    and conflict.local_final_state_hash == claim.final_state
+            )
+            assert(
+                conflict.message
+                    == string.format(
+                        "at epoch 7, tournament %s: other %s ending in final of other %s by bob, "
+                            .. "locally computed %s ending in %s",
+                        address,
+                        address,
+                        address,
+                        claim.root,
+                        claim.final_state
+                    )
             )
         end
         assert(running.claims.root and running.claims.child, "reporting a conflict lost the local claims")
@@ -2211,14 +2317,20 @@ do
                         assert(#reports == 0, "a winning local commitment was reported as lost")
                     else
                         assert(#reports == 1 and reports[1].kind == "lost_match", "a lost match was not reported once")
+                        local outcome = winner == 0 and "eliminated" or "lost"
+                        local result = outcome == "eliminated" and "was eliminated with its opponent"
+                            or "lost to its opponent"
                         assert(
-                            reports[1].message
-                                == "at "
-                                    .. address
-                                    .. ": local commitment "
-                                    .. root
-                                    .. " "
-                                    .. (winner == 0 and "was eliminated with its opponent" or "lost to its opponent")
+                            reports[1].tournament == address
+                                and reports[1].local_commitment == root
+                                and reports[1].outcome == outcome
+                                and reports[1].message
+                                    == string.format(
+                                        "at epoch 7, tournament %s: local commitment %s %s",
+                                        address,
+                                        root,
+                                        result
+                                    )
                         )
                     end
                     assert(checking.claims.root and checking.claims.child, "loss reporting changed claim bindings")
@@ -2485,12 +2597,8 @@ do
                     return "0x"
                 end,
             },
-            player = {
-                event_handler = {},
-                report_anomaly = function(_, anomaly, fmt, ...)
-                    reports[#reports + 1] = { kind = anomaly, message = string.format(fmt, ...) }
-                end,
-            },
+            player = { event_handler = {} },
+            reporter = new_reporter(reports),
             signer = { address = "alice" },
             label = "proof",
             transactions = {
@@ -2560,8 +2668,13 @@ do
                     #reports == 1 and reports[1].kind == "staging_proof_failed",
                     "staging failure bypassed the handler"
                 )
-                assert(reports[1].message:find(tostring(monitored_epoch), 1, true))
-                assert(reports[1].message:find("root", 1, true) and reports[1].message:find(checking.terminal, 1, true))
+                assert(
+                    reports[1].tournament == "root"
+                        and reports[1].error:find("machine word proof root mismatch", 1, true)
+                        and reports[1].message:find("at epoch 7, tournament root: ", 1, true)
+                        and reports[1].message:find(reports[1].error, 1, true),
+                    "staging failure lacks its context"
+                )
                 checking:tick()
                 assert(#reports == 1 and submissions() == 0, "terminal staging failure repeated or published")
             end
@@ -2594,13 +2707,22 @@ do
                                 and tostring(err):find("native and Solidity transition verification disagree", 1, true),
                             "verification disagreement did not stop"
                         )
+                        local report = reports[1]
                         assert(
-                            #reports == 1 and reports[1].kind == "transition_verification_mismatch",
+                            #reports == 1 and report.kind == "transition_verification_mismatch",
                             "verification disagreement bypassed the handler or repeated"
                         )
+                        assert(
+                            report.tournament == "root"
+                                and report.block_hash == "block4"
+                                and report.native_accepted == native_valid
+                                and report.solidity_accepted == solidity_valid
+                                and report.expected_final_state_hash == "expected hash"
+                                and report.obtained_final_state_hash == "native result",
+                            "verification report lacks its fields"
+                        )
                         for _, text in ipairs({
-                            tostring(monitored_epoch),
-                            "root",
+                            "at epoch 7, tournament root: ",
                             "block4",
                             "expected hash",
                             "native result",
@@ -2639,10 +2761,7 @@ end
 
 -- A transaction the player cannot publish is reported once each time the reason changes.
 do
-    local player = { event_handler = {}, reports = {} }
-    function player.report_anomaly(_, kind, fmt, ...)
-        player.reports[#player.reports + 1] = { kind = kind, message = string.format(fmt, ...) }
-    end
+    local reports = {}
     local client = bridge.new({
         geometry = geometry,
         budgets = budgets,
@@ -2651,7 +2770,8 @@ do
         root = "root",
         factory = "factory",
         consensus = "consensus",
-        player = player,
+        player = {},
+        reporter = new_reporter(reports),
         signer = { address = "alice" },
         label = "blocked",
         transactions = {},
@@ -2662,13 +2782,15 @@ do
     client:report_blocked({ blocked = "fee_ceiling", nonce = 3 })
     client:report_blocked({ published = true })
     client:report_blocked(short)
-    local reports = player.reports
     assert(
         #reports == 3
             and reports[1].kind == "insufficient_funds"
-            and reports[1].message == "at nonce 3: needs 10 wei, has 1 wei"
+            and reports[1].nonce == 3
+            and reports[1].needed == "10"
+            and reports[1].available == "1"
+            and reports[1].message == "at epoch 7: nonce 3: needs 10 wei, has 1 wei"
             and reports[2].kind == "fee_ceiling"
-            and reports[2].message == "at nonce 3"
+            and reports[2].message == "at epoch 7: nonce 3"
             and reports[3].kind == "insufficient_funds",
         "blocked transactions were not reported once per change"
     )
@@ -2716,6 +2838,7 @@ do
         factory = "factory",
         consensus = "consensus",
         player = {},
+        reporter = {},
         signer = signer,
         label = "pending",
     })
@@ -2807,6 +2930,7 @@ do
             factory = "factory",
             consensus = "consensus",
             player = {},
+            reporter = {},
             signer = signer,
             label = "epoch " .. epoch_number,
             epoch = epoch_number,
@@ -2990,11 +3114,8 @@ do
             seal_hash = "block1",
             backlog_blocks = backlog or 2,
             label = "sentinel",
-            player = {
-                report_anomaly = function(_, kind, fmt, ...)
-                    anomalies[#anomalies + 1] = { kind = kind, message = string.format(fmt, ...) }
-                end,
-            },
+            player = {},
+            reporter = new_reporter(anomalies),
         })
         -- Isolate monitoring from local computation and the validator's transaction jobs.
         function monitor.update_claims()
@@ -3019,7 +3140,9 @@ do
     for id, anomaly in ipairs(anomalies) do
         assert(anomaly.kind == "sentry_claim_missing")
         assert(
-            anomaly.message:find(tostring(monitored_epoch), 1, true) and anomaly.message:find(addresses[id], 1, true)
+            anomaly.sentry_address == addresses[id]
+                and anomaly.sentry_id == id
+                and anomaly.message:find("at epoch 7: sentry " .. addresses[id], 1, true)
         )
     end
     monitor:watch()

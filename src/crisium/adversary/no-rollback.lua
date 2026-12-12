@@ -152,8 +152,11 @@ local function new_no_rollback(dapp_contract, options)
             }
         end,
     }
-    return dishonest_player.ignore_output_anomalies(
-        dishonest_player.new_dishonest_player(dapp_contract, options, "no-rollback", machine_overrides)
+    return dishonest_player.new_dishonest_player(
+        dapp_contract,
+        dishonest_player.ignore_output_anomalies(options),
+        "no-rollback",
+        machine_overrides
     )
 end
 

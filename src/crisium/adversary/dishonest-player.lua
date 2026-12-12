@@ -166,16 +166,27 @@ local function get_integer(value, name)
 end
 
 -- A player whose outputs differ from those the guest hashed cannot match its outputs Merkle root or
--- prove its outputs. It reports neither.
+-- prove its outputs. It reports neither, so its reporter passes on only the other anomalies.
 local OUTPUT_ANOMALIES = { outputs_merkle_root_mismatch = true }
-local function ignore_output_anomalies(player)
-    local report_anomaly = player.report_anomaly
-    function player:report_anomaly(anomaly, ...)
-        if not OUTPUT_ANOMALIES[anomaly] then
-            return report_anomaly(self, anomaly, ...)
-        end
+local output_filter_methods = {}
+
+function output_filter_methods:report_anomaly(anomaly)
+    if not OUTPUT_ANOMALIES[anomaly.kind] then
+        self.reporter:report_anomaly(anomaly)
     end
-    return player
+end
+
+-- A copy of new_player's options whose reporter drops the output anomalies, including those the player reports
+-- while it opens its epoch
+local function ignore_output_anomalies(options)
+    local filtered = {}
+    for name, value in pairs(options or {}) do
+        filtered[name] = value
+    end
+    if filtered.reporter then
+        filtered.reporter = setmetatable({ reporter = filtered.reporter }, { __index = output_filter_methods })
+    end
+    return filtered
 end
 
 -- Converts the raw hashes of one mcycle (one per uarch cycle up to the halt, then the reset) to the

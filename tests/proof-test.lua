@@ -12,6 +12,7 @@ local rpc_client = require("crisium.rpc")
 local signing = require("crisium.signer")
 local prt = require("crisium.player")
 local bridge = require("crisium.bridge")
+local epoch = require("crisium.epoch")
 local durable_driver = require("crisium.durable-driver")
 local deploy = require("deploy")
 
@@ -111,6 +112,7 @@ for _, directory in ipairs({ "epoch-0", "epoch-1", "epoch-2" }) do
 end
 local bootstrap <close> = prt.new_player({ initial_state_hash = cartesi.fromhex(initial_hash), geometry = geometry }, {
     driver = durable_driver,
+    reporter = epoch.new_reporter({ label = "bootstrap", epoch = 0, input_begin = 0 }),
     label = "bootstrap",
     -- The template commits to no outputs
     previous_outputs_frontier = hash_tree.frontier(cartesi.ROLLUP_LOG2_MAX_OUTPUT_COUNT, "keccak256"),
@@ -147,6 +149,7 @@ assert(
 local dapp, outputs_frontier = prt.load_epoch_checkpoint("checkpoint-1")
 local player <close> = prt.new_player(dapp, {
     driver = durable_driver,
+    reporter = epoch.new_reporter({ label = "honest", epoch = 1, input_begin = 0 }),
     previous_outputs_frontier = outputs_frontier,
     epoch_directory = "epoch-1",
     checkpoint_directory = "checkpoint-2",

@@ -48,6 +48,10 @@ the crisium of machine-emulator v0.23.0.
 - Changed the mcycle claim forests to store one hash per 2^8 periods instead of 2^4
 - Replaced the `--status-file` option with `--status-socket`, which sends each status over a Unix-domain socket,
   so a test harness learns of each pass as it ends
+- Changed `--anomaly-handler` to call its function with one table per anomaly, with its kind, label, epoch number,
+  message and the fields of its kind, instead of the kind and the message
+- Changed every anomaly message to start with where the anomaly occurred: the epoch, the input by its index in the
+  application instead of its offset in the epoch, and the tournament
 
 ### Removed
 - Removed the `--kind` option, which `--player` replaces
@@ -64,6 +68,8 @@ the crisium of machine-emulator v0.23.0.
   of 2^24 inputs leaves for the next epoch
 - Fixed a sentinel never reporting `missed_deadline` for a join of the honest commitment whose window closed. It
   reported only `unjoined_claim`
+- Fixed an epoch reopened after its inputs reporting an `outputs_merkle_root_mismatch` at the input after the last
+  it ran, or at input 0 when it had run none
 
 [Unreleased]: https://github.com/cartesi/crisium/compare/v0.1.0...HEAD
 [0.1.0]: https://github.com/cartesi/crisium/releases/tag/v0.1.0
