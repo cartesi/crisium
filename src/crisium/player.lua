@@ -418,9 +418,9 @@ end
 
 -- Push the output hashes of an accepted input. Pending output hashes from other outcomes are discarded when the
 -- input driver returns.
-local function flush_pending_outputs(pending_output_hashes, outputs_frontier)
-    for _, output_hash in ipairs(pending_output_hashes) do
-        hash_tree.frontier_push_back(outputs_frontier, output_hash)
+local function flush_pending_outputs(pending_outputs, outputs_frontier)
+    for _, output_data in ipairs(pending_outputs) do
+        hash_tree.frontier_push_back(outputs_frontier, keccak(output_data))
     end
 end
 
@@ -1123,7 +1123,7 @@ end
 -- Runs from an input boundary to the input mcycle offset or a fixed point, and returns the break
 -- reason, the manual yield reason, and the input's base mcycle. The epoch's own run passes "monitor_outputs" as
 -- the mode, and its outputs stay local until acceptance pushes them to the player's outputs frontier, if it has
--- one. Replays pass no mode.
+-- one, and reports each to the reporter. Replays pass no mode.
 -- A rejected input is reverted here. Callers commit a completed input once it no longer needs its snapshot.
 -- luacheck: push ignore self
 function player_meta.__index:run_to_input_mcycle_offset(
@@ -1141,7 +1141,7 @@ function player_meta.__index:run_to_input_mcycle_offset(
     assert(mode == nil or mode == "monitor_outputs", "unknown run mode")
     local monitor_outputs = mode == "monitor_outputs"
     local input_mcycle_base = begin_input(builder, pair, epoch_input_offset, input_data)
-    local pending_output_hashes = {}
+    local pending_outputs = {}
     -- First four bytes of keccak256("DelegateCallVoucher(address,bytes)"). No ABI decoding is needed.
     local delegate_call_selector = "\x10\x32\x1e\x8b"
     local on_yield_automatic
@@ -1149,7 +1149,7 @@ function player_meta.__index:run_to_input_mcycle_offset(
         function on_yield_automatic(yield_reason, output_data)
             if is_tx_output(yield_reason) then
                 -- Outputs are numbered from 0 in each input
-                local input_output_offset = #pending_output_hashes
+                local input_output_offset = #pending_outputs
                 if machine:read_reg("htif_tohost_data") > CMIO_TX_BUFFER_LENGTH then
                     self.reporter:report_anomaly({
                         kind = "oversized_output",
@@ -1169,7 +1169,7 @@ function player_meta.__index:run_to_input_mcycle_offset(
                         input_output_offset = input_output_offset,
                     })
                 end
-                pending_output_hashes[#pending_output_hashes + 1] = keccak(output_data)
+                pending_outputs[#pending_outputs + 1] = output_data
             end
         end
     end
@@ -1185,11 +1185,24 @@ function player_meta.__index:run_to_input_mcycle_offset(
     if is_rx_rejected(yield_reason) then
         pair:revert()
     else
-        if monitor_outputs and self.outputs_frontier and is_rx_accepted(yield_reason) then
-            -- The contracts read the outputs Merkle root from the first word of the tx buffer
-            local outputs_merkle_root = machine:read_memory(CMIO_TX_BUFFER_ADDRESS, WORD_SIZE)
-            flush_pending_outputs(pending_output_hashes, self.outputs_frontier)
-            self:check_outputs_merkle_root(outputs_merkle_root, { epoch_input_offset = epoch_input_offset })
+        if monitor_outputs and is_rx_accepted(yield_reason) then
+            local outputs_frontier = self.outputs_frontier
+            -- The outputs tree holds the outputs of every epoch, so the first output's index is the leaf count
+            local first_output_index = outputs_frontier and hash_tree.frontier_get_leaf_count(outputs_frontier)
+            if outputs_frontier then
+                -- The contracts read the outputs Merkle root from the first word of the tx buffer
+                local outputs_merkle_root = machine:read_memory(CMIO_TX_BUFFER_ADDRESS, WORD_SIZE)
+                flush_pending_outputs(pending_outputs, outputs_frontier)
+                self:check_outputs_merkle_root(outputs_merkle_root, { epoch_input_offset = epoch_input_offset })
+            end
+            for index, output_data in ipairs(pending_outputs) do
+                self.reporter:report_output({
+                    epoch_input_offset = epoch_input_offset,
+                    input_output_offset = index - 1,
+                    output_index = first_output_index and first_output_index + index - 1,
+                    output_data = output_data,
+                })
+            end
         end
         if is_rx_accepted(yield_reason) then
             pair.revert_root_hash = machine:get_root_hash()

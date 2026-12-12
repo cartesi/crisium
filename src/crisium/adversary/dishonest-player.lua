@@ -176,6 +176,10 @@ function output_filter_methods:report_anomaly(anomaly)
     end
 end
 
+function output_filter_methods:report_output(output)
+    self.reporter:report_output(output)
+end
+
 -- A copy of new_player's options whose reporter drops the output anomalies, including those the player reports
 -- while it opens its epoch
 local function ignore_output_anomalies(options)

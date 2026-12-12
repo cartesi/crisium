@@ -25,6 +25,7 @@ the crisium of machine-emulator v0.23.0.
 - Added the `--backlog-blocks` option
 - Added the `--machine-cache-capacity` option
 - Added the `--outputs-frontier` option, the frontier of the outputs a template already commits to
+- Added the `--output-handler` option, which calls a function with each output of each accepted input
 - Added the `falling_behind_dispute` anomaly, reported when a commitment or a move takes longer than the budget of
   Dave's clocks
 - Added the `action_overdue` anomaly, reported by a sentinel when a join or a move of the honest commitment is still

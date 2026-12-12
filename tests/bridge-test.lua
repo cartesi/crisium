@@ -432,6 +432,7 @@ do
     fails({ "--anomaly-handler-extra=alerts" }, "unrecognized option --anomaly-handler-extra=alerts")
     fails({ "--anomaly-handler=" }, "missing value for option --anomaly-handler")
     fails({ "--anomaly-handler" }, "unrecognized option --anomaly-handler")
+    fails({ "--output-handler=" }, "missing value for option --output-handler")
     fails({ "--rpc=" }, "missing value for option --rpc")
     fails({ "positional" }, "unrecognized option positional")
     fails({ "--warning-blocks=-1" }, "invalid number of warning blocks")
@@ -478,6 +479,7 @@ do
         "--backlog-blocks=0",
         "--machine-cache-capacity=8",
         "--anomaly-handler=missing-handler",
+        "--output-handler=missing-handler",
     }, "missing --rpc")
     fails({ "--rpc=http://localhost?key=value", "--mode=validator" }, "missing --application")
     fails({ "--rpc=rpc", "--application=app", "--state=state", "--checkpoints=checkpoints" }, "missing --dave")
@@ -878,7 +880,7 @@ local function new_reporter(reports)
         label = "test",
         epoch = 7,
         input_begin = 0,
-        handler = function(anomaly)
+        anomaly_handler = function(anomaly)
             reports[#reports + 1] = anomaly
         end,
     })
@@ -1097,7 +1099,7 @@ do
     function player.get_pending_input_count()
         return #calls - ran
     end
-    function session.reporter.handler(anomaly)
+    function session.reporter.anomaly_handler(anomaly)
         reports[#reports + 1] = anomaly
     end
     append("inputbox", 0, input_event(3))
@@ -1152,7 +1154,7 @@ for _, failing in ipairs({ false, true }) do
         label = "fixture",
         epoch = 2,
         input_begin = 3,
-        handler = failing and function(anomaly)
+        anomaly_handler = failing and function(anomaly)
             received[#received + 1] = anomaly
             error("injected handler failure", 0)
         end or nil,
@@ -1177,6 +1179,54 @@ for _, failing in ipairs({ false, true }) do
         assert(table.concat(printed) == line .. " (anomaly handler failed: injected handler failure)\n")
     else
         assert(table.concat(printed) == line .. "\n", "an anomaly without a handler was not printed")
+    end
+end
+-- The reporter passes each output to the output handler with the input's index in the application and the data
+-- in hex. Without a handler it does nothing, and a handler's error is printed without stopping the player.
+for _, case in ipairs({ "none", "handled", "failing" }) do
+    local received = {}
+    local reporter = epoch.new_reporter({
+        label = "fixture",
+        epoch = 2,
+        input_begin = 3,
+        output_handler = case ~= "none" and function(output)
+            received[#received + 1] = output
+            if case == "failing" then
+                error("injected handler failure", 0)
+            end
+        end or nil,
+    })
+    local stderr, printed = io.stderr, {}
+    io.stderr = { -- luacheck: ignore 122
+        write = function(_, text)
+            printed[#printed + 1] = text
+        end,
+    }
+    local reported = pcall(reporter.report_output, reporter, {
+        epoch_input_offset = 1,
+        input_output_offset = 2,
+        output_index = 9,
+        output_data = "\x01\xab",
+    })
+    io.stderr = stderr -- luacheck: ignore 122
+    assert(reported, "a failing output handler stopped the player")
+    if case == "none" then
+        assert(#received == 0 and #printed == 0, "an output without a handler was delivered or printed")
+    else
+        local output = received[1]
+        assert(
+            #received == 1
+                and output.label == "fixture"
+                and output.epoch_number == 2
+                and output.input_index == 4
+                and output.epoch_input_offset == nil
+                and output.input_output_offset == 2
+                and output.output_index == 9
+                and output.output_data == "0x01ab",
+            "the output handler received the wrong output"
+        )
+        local failure = "fixture: output handler failed at epoch 2, input 4, output 2: injected handler failure\n"
+        assert(table.concat(printed) == (case == "failing" and failure or ""), "wrong output handler failure")
     end
 end
 -- A relaunched listener delivers every input again, from the files the one before it wrote, and stops

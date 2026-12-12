@@ -15,13 +15,13 @@ local M = {}
 -- gives the input by its offset in the epoch, as epoch_input_offset, and a bridge gives the tournament's address,
 -- as tournament. The reporter adds the label, the epoch_number and the input's index in the application, as
 -- input_index, in place of epoch_input_offset. It composes the message from them, such as
--- "at epoch 7, input 1042: <detail>", and passes the anomaly to the handler. Without a handler, or when the
--- handler raises an error, it prints the label, the kind and the message, with the handler's error, and
--- continues.
+-- "at epoch 7, input 1042: <detail>", and passes the anomaly to the anomaly handler. Without an anomaly handler,
+-- or when the handler raises an error, it prints the label, the kind and the message, with the handler's error,
+-- and continues.
 local reporter_methods = {}
 
-local try_handle_anomaly = util.protect(function(handler, anomaly)
-    handler(anomaly)
+local try_handle = util.protect(function(handler, value)
+    handler(value)
     return true
 end)
 
@@ -37,8 +37,8 @@ function reporter_methods:report_anomaly(anomaly)
     end
     anomaly.message = "at " .. table.concat(location, ", ") .. ": " .. anomaly.detail
     local message = anomaly.message
-    if self.handler then
-        local handled, err = try_handle_anomaly(self.handler, anomaly)
+    if self.anomaly_handler then
+        local handled, err = try_handle(self.anomaly_handler, anomaly)
         if handled then
             return
         end
@@ -47,15 +47,44 @@ function reporter_methods:report_anomaly(anomaly)
     io.stderr:write(string.format("%s: %s %s\n", self.label, anomaly.kind, message))
 end
 
--- The reporter of the epoch numbered epoch, whose first input has index input_begin in the application. The
--- handler is optional.
+-- The player reports each output of an accepted input as a table with the input's epoch_input_offset, the
+-- output's input_output_offset, its output_index in the application's outputs tree, if the player knows it, and
+-- its output_data. The reporter adds the label and the epoch_number, replaces epoch_input_offset with the
+-- input's input_index in the application, turns the data into hex, and passes the output to the output handler.
+-- Without an output handler it does nothing. When the handler raises an error, it prints the error and
+-- continues.
+function reporter_methods:report_output(output)
+    if not self.output_handler then
+        return
+    end
+    output.label, output.epoch_number = self.label, self.epoch
+    output.input_index, output.epoch_input_offset = self.input_begin + output.epoch_input_offset, nil
+    output.output_data = cartesi.tohex(output.output_data)
+    local handled, err = try_handle(self.output_handler, output)
+    if not handled then
+        io.stderr:write(
+            string.format(
+                "%s: output handler failed at epoch %d, input %d, output %d: %s\n",
+                self.label,
+                self.epoch,
+                output.input_index,
+                output.input_output_offset,
+                tostring(err)
+            )
+        )
+    end
+end
+
+-- The reporter of the epoch numbered epoch, whose first input has index input_begin in the application. Both
+-- handlers are optional.
 function M.new_reporter(args)
     assert(args.label and args.epoch and args.input_begin, "missing label, epoch, or input_begin")
     return setmetatable({
         label = args.label,
         epoch = args.epoch,
         input_begin = args.input_begin,
-        handler = args.handler,
+        anomaly_handler = args.anomaly_handler,
+        output_handler = args.output_handler,
     }, { __index = reporter_methods })
 end
 
