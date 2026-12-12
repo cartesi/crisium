@@ -3,6 +3,7 @@ local json = require("dkjson")
 local socket = require("socket")
 local evmu = require("cartesi.evmu")
 local util = require("cartesi.util")
+local transport = require("crisium.transport")
 
 local M = {}
 local methods = {}
@@ -78,8 +79,7 @@ local function post(self, body)
         close_connection(self)
     end
     if not self.connection then
-        self.connection = assert(socket.connect(self.host, self.port))
-        self.connection:settimeout(self.timeout or nil)
+        self.connection = transport.connect(self.host, self.port, self.secure, self.timeout or nil)
     end
     local status, data, closing = try_exchange(self.connection, self.host_header, self.path, body)
     if not status or closing then
@@ -165,17 +165,19 @@ function methods:publish(raw)
     return self:rpc("eth_sendRawTransaction", { raw })
 end
 
--- A chain at an http:// URL. Each request waits for its answer up to the timeout in seconds, 60 by
+-- A chain at an http:// or https:// URL. Each request waits for its answer up to the timeout in seconds, 60 by
 -- default, or as long as it takes when the timeout is false.
 function M.new(url, timeout)
     assert(type(url) == "string")
-    local host, port, path = url:match("^http://([^:/]+):?(%d*)(/?.*)$")
+    local scheme, host, port, path = url:match("^(https?)://([^:/]+):?(%d*)(/?.*)$")
     assert(host, "unsupported RPC URL: " .. url)
-    port = tonumber(port) or 80
+    local secure = scheme == "https"
+    port = tonumber(port) or (secure and 443 or 80)
     return setmetatable({
         url = url,
         host = host,
         port = port,
+        secure = secure,
         host_header = host .. ":" .. port,
         path = path ~= "" and path or "/",
         timeout = timeout == nil and 60 or timeout,
