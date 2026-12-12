@@ -1751,10 +1751,10 @@ do
     function player.event_handler.commit_mcycle_claim()
         return parent_response
     end
-    function player.event_handler.commit_uarch_claim(_, input_index, period_index)
-        assert(input_index == 0)
+    function player.event_handler.commit_uarch_claim(_, epoch_input_offset, input_period_offset)
+        assert(epoch_input_offset == 0)
         builds = builds + 1
-        return repeated_claim(cartesi.keccak256(tostring(period_index)), geometry.uarch_height)
+        return repeated_claim(cartesi.keccak256(tostring(input_period_offset)), geometry.uarch_height)
     end
     local parent = {
         address = "root",
