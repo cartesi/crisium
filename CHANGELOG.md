@@ -30,6 +30,8 @@ the crisium of machine-emulator v0.23.0.
 - Added the exit codes 3, 4 and 5, for setup, state and chain errors that relaunching crisium cannot fix, on which
   `crisium-avert.sh` stops
 - Added a backoff to `crisium-avert.sh`, from 1 second up to a minute
+- Added the `--mnemonic`, `--mnemonic-index` and `--aws` options, which sign with an account a mnemonic derives or
+  with a key in AWS KMS instead of a keystore
 - Added `CRISIUM_RPC` and `CRISIUM_WS`, which hold the endpoints when `--rpc` and `--ws` are absent, so that a URL
   with an API key stays off the command line
 - Added the `falling_behind_dispute` anomaly, reported when a commitment or a move takes longer than the budget of

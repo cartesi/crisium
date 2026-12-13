@@ -10,22 +10,24 @@ local eth = require("crisium.ethereum")
 local M = {}
 local methods = {}
 
+-- A cast command: the subcommand, the account's cast wallet options, then the arguments. The options come before
+-- the arguments, since cast send --create takes every argument after the bytecode as a constructor argument.
+local function cast_command(subcommand, wallet, arguments)
+    local words = { "cast" }
+    table.move(subcommand, 1, #subcommand, 2, words)
+    table.move(wallet, 1, #wallet, #words + 1, words)
+    return table.move(arguments, 1, #arguments, #words + 1, words)
+end
+
 -- All fields are explicit: signing must not choose a nonce or estimate fees.
 -- cast signs only the transaction's digest, since the calldata of a proof can exceed the size of a
 -- command argument.
 function methods:sign(transaction)
     local signature = command
-        .run({
-            "cast",
-            "wallet",
-            "sign",
+        .run(cast_command({ "wallet", "sign" }, self.wallet, {
             "--no-hash",
-            "--keystore",
-            self.keystore,
-            "--password-file",
-            self.password_file,
             cartesi.tohex(eth.transaction_digest(transaction)),
-        })
+        }))
         :gsub("%s+$", "")
     local raw = eth.signed_transaction(transaction, cartesi.fromhex(signature))
     return raw, self:verify_signed(transaction, raw)
@@ -63,21 +65,15 @@ function M.send(chain, signer, to, data, value)
         assert(failure.code == 3, "transaction preflight RPC failure: " .. json.encode(failure))
         return nil, failure
     end
-    local arguments = {
-        "cast",
-        "send",
+    local arguments = cast_command({ "send" }, signer.wallet, {
         "--rpc-url",
         chain.url,
-        "--keystore",
-        signer.keystore,
-        "--password-file",
-        signer.password_file,
         "--json",
         "--value",
         tostring(value),
         to or "--create",
         data,
-    }
+    })
     local output = command.run(arguments)
     local receipt = rpc_client.decode_json(output)
     assert(tonumber(receipt.status) == 1, "mined transaction reverted: " .. receipt.transactionHash)
@@ -96,16 +92,27 @@ function M.send(chain, signer, to, data, value)
     return receipt
 end
 
--- Opens the signer for the account in a keystore.
-function M.new(keystore, password_file)
-    local address = command
-        .run({ "cast", "wallet", "address", "--keystore", keystore, "--password-file", password_file })
-        :gsub("%s+$", "")
-        :lower()
+-- The cast wallet options of an account: a keystore with its password file, a mnemonic file with the index of
+-- the account it derives, or a key in AWS KMS, which cast finds from AWS_KMS_KEY_ID and the AWS credentials in
+-- its environment.
+local function wallet_options(account)
+    if account.keystore then
+        return { "--keystore", account.keystore, "--password-file", account.password_file }
+    elseif account.mnemonic then
+        return { "--mnemonic", account.mnemonic, "--mnemonic-index", tostring(account.mnemonic_index or 0) }
+    end
+    assert(account.aws, "the account has no keystore, mnemonic or AWS key")
+    return { "--aws" }
+end
+
+-- Opens the signer for an account, given as the fields keystore and password_file, mnemonic and mnemonic_index,
+-- or aws.
+function M.new(account)
+    local wallet = wallet_options(account)
+    local address = command.run(cast_command({ "wallet", "address" }, wallet, {})):gsub("%s+$", ""):lower()
     return setmetatable({
         address = address,
-        keystore = keystore,
-        password_file = password_file,
+        wallet = wallet,
     }, { __index = methods })
 end
 

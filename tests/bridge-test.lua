@@ -480,6 +480,9 @@ do
         "--mode=validator",
         "--keystore=key",
         "--password-file=password",
+        "--mnemonic=mnemonic",
+        "--mnemonic-index=1",
+        "--aws",
         "--player=missing-player:1:2:3:42",
         "--label=label=one",
         "--first-epoch=0",
@@ -550,6 +553,24 @@ do
     end
     fails(validator_with("missing-player:1"), "module 'missing-player' not found", EXIT_SETUP_ERROR)
     fails(validator_with("crisium.ethereum"), "the player module must return a function", EXIT_SETUP_ERROR)
+    -- A validator signs with exactly one account, and each account's options come together.
+    local function validator_signing_with(...)
+        local arguments = { "--rpc=rpc", "--application=app", "--state=state", "--checkpoints=checkpoints" }
+        table.move({ "--dave=dave", "--mode=validator", ... }, 1, select("#", ...) + 2, #arguments + 1, arguments)
+        return arguments
+    end
+    local one = "a validator signs with exactly one of --keystore, --mnemonic and --aws"
+    fails(validator_signing_with(), one, EXIT_SETUP_ERROR)
+    fails(validator_signing_with("--keystore=key", "--password-file=password", "--aws"), one, EXIT_SETUP_ERROR)
+    fails(validator_signing_with("--mnemonic=mnemonic", "--aws"), one, EXIT_SETUP_ERROR)
+    fails(validator_signing_with("--keystore=key"), "missing --password-file", EXIT_SETUP_ERROR)
+    fails(
+        validator_signing_with("--mnemonic=mnemonic", "--password-file=password"),
+        "--password-file needs --keystore",
+        EXIT_SETUP_ERROR
+    )
+    fails(validator_signing_with("--aws", "--mnemonic-index=1"), "--mnemonic-index needs --mnemonic", EXIT_SETUP_ERROR)
+    fails(validator_signing_with("--mnemonic-index=-1"), "invalid mnemonic index", EXIT_SETUP_ERROR)
 end
 
 -- A transaction journal of another signer or chain stops crisium as a setup error, and one that is corrupt or of

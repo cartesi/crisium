@@ -97,6 +97,9 @@ jobs:
       - name: TLS tests
         run: make test-tls
 
+      - name: Signer tests
+        run: make test-signer
+
       - name: Transaction tests
         run: make test-prt-transactions
 

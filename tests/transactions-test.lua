@@ -8,7 +8,7 @@ local evmu = require("cartesi.evmu")
 local errors = require("crisium.errors")
 local catch_fatal = require("catch-fatal")
 local chain = rpc_client.new(os.getenv("PRT_RPC_URL") or "http://127.0.0.1:8545")
-local signer = signing.new("wallets/player-0", "wallets/password")
+local signer = signing.new({ keystore = "wallets/player-0", password_file = "wallets/password" })
 local destination = "0x0000000000000000000000000000000000000001"
 local function rpc(method, args)
     return assert(chain:rpc(method, args))
@@ -67,7 +67,7 @@ do
     local manager = fresh()
     local small = submit(manager, intent()).candidate
     -- Each signer uses its own key and rejects a transaction signed by the other account.
-    local other = signing.new("wallets/player-1", "wallets/password")
+    local other = signing.new({ keystore = "wallets/player-1", password_file = "wallets/password" })
     local other_raw, other_hash = other:sign(small)
     assert(other_hash ~= small.hash, "different signers produced the same transaction")
     assert(not pcall(signer.verify_signed, signer, small, other_raw), "accepted another account's signature")
