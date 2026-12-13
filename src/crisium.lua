@@ -165,6 +165,11 @@ where options are:
     inside crisium's pass, which it delays. analyze each output there, unless sending it to
     another process takes less time than the analysis would.
 
+  --health-check-address=<host>:<port>
+    answer health checks over HTTP at <host>:<port>. /livez answers 200, which shows that
+    crisium's loop is still turning. crisium answers between turns, and a turn may compute
+    for a while, so give a probe a timeout longer than that.
+
   --status-socket=<file>
     connect to the Unix-domain socket at <file>, send the player's label, and send its
     status after every pass, each as one line of JSON. tests use it to wait for the players.
@@ -477,6 +482,15 @@ local options = {
         "--cleanup=",
         function(_, _, value)
             cmdline.cleanup = value
+        end,
+        "string",
+    },
+    {
+        "--health-check-address=",
+        function(_, _, value)
+            local host, port = value:match("^%[?([^%[%]]+)%]?:(%d+)$")
+            fatal_assert(errors.EXIT_SETUP_ERROR, host, "invalid health check address")
+            cmdline.health_check_host, cmdline.health_check_port = host, tonumber(port)
         end,
         "string",
     },
@@ -927,10 +941,47 @@ if cmdline.status_socket then
     assert(status_connection:send(json.encode({ label = label }) .. "\n"))
 end
 
+-- The server of health checks, with --health-check-address
+local health_server
+if cmdline.health_check_host then
+    health_server = assert(socket.bind(cmdline.health_check_host, cmdline.health_check_port))
+    health_server:settimeout(0)
+end
+
 -- Each status is one line, so the harness reads them whole and in order.
 local function send_status(status)
     if status_connection then
         assert(status_connection:send(json.encode(status) .. "\n"))
+    end
+end
+
+-- How long crisium waits for the request of a health check that connected
+local HEALTH_CHECK_REQUEST_TIMEOUT = 1
+
+-- Answers every health check waiting, then closes its connection. /livez answers 200, and other requests 404.
+local function serve_health_checks()
+    while health_server do
+        local connection = health_server:accept()
+        if not connection then
+            return
+        end
+        connection:settimeout(HEALTH_CHECK_REQUEST_TIMEOUT)
+        local line = connection:receive("*l")
+        local path = line and line:match("^GET (%S+) HTTP/1%.%d$")
+        -- The headers are read and ignored
+        while line and line ~= "" do
+            line = connection:receive("*l")
+        end
+        local status = path == "/livez" and "200 OK" or "404 Not Found"
+        -- A client that left gets no answer
+        connection:send(table.concat({
+            "HTTP/1.1 " .. status,
+            "Content-Length: 0",
+            "Connection: close",
+            "",
+            "",
+        }, "\r\n"))
+        connection:close()
     end
 end
 
@@ -1011,14 +1062,17 @@ end
 -- recoveries), so its bridge takes the signer's next nonce before theirs. After each pass the status is sent
 -- once every epoch has passed the same tip, and a finished epoch is removed. With no epoch open, the status of each
 -- tip is sent as it is read, so a reader still sees crisium follow the chain. New epochs open whenever the tip
--- changes or a pass finishes. While any epoch is busy, crisium reads the tip once per poll interval, or as soon
--- as --ws pushes a header. With nothing to do, with --ws it waits for the node to push the next header, and reads
--- the tip itself at least once per poll interval in case a header was missed. Otherwise it polls at that
--- interval.
+-- changes or a pass finishes. Health checks are answered before every round of turns. While any epoch is
+-- busy, crisium reads the tip once per poll interval, or as soon as --ws pushes a header. With nothing to do, it
+-- waits up to the poll interval for --ws to push a header or a health check to arrive, then reads the tip.
 local heads = cmdline.ws and websocket.new_head_subscription(cmdline.ws)
+local awaited = {}
+awaited[#awaited + 1] = health_server
+awaited[#awaited + 1] = heads
 local tip, tip_hash = chain:head()
 local tip_read_at, open_due = gettime(), true
 while true do
+    serve_health_checks()
     if open_due then
         open_epochs()
         open_due = false
@@ -1047,10 +1101,14 @@ while true do
     end
     local read_due = not busy or (heads and heads:wait(0)) or gettime() - tip_read_at >= cmdline.poll_interval
     if not busy then
-        if heads then
-            heads:wait(cmdline.poll_interval)
+        if #awaited > 0 then
+            socket.select(awaited, nil, cmdline.poll_interval)
         else
             socket.sleep(cmdline.poll_interval)
+        end
+        -- Drain the headers that arrived, since the tip is read next anyway
+        if heads then
+            heads:wait(0)
         end
     end
     if read_due then

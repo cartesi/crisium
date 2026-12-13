@@ -92,6 +92,7 @@ bridge runs each call to a player in a coroutine of its own, so it sees each
 pause, and reports `falling_behind_dispute` once the computation has run past
 the budget Dave's clocks grant it. A new block starts a pass for every epoch,
 and the status is sent to `--status-socket` once every epoch has passed the same block.
+Health checks are answered between turns, so one waits while a turn computes.
 
 The honest player stores each epoch in `epoch-N` of its state directory, which
 holds the epoch machine and its snapshot, the machine cache, the claim forests,

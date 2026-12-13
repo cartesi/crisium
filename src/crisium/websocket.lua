@@ -185,6 +185,15 @@ function M.new_head_subscription(url)
     return setmetatable({ websocket = websocket, id = id }, { __index = subscription_methods })
 end
 
+-- socket.select takes a subscription, and returns it once its connection has data to read.
+function subscription_methods:getfd()
+    return self.websocket.tcp:getfd()
+end
+
+function subscription_methods:dirty()
+    return self.websocket.tcp:dirty()
+end
+
 -- The newest header the node has pushed, or nil if none arrives within the timeout. Headers that
 -- queued up meanwhile, as one anvil_mine of many blocks sends, are drained and only the last kept.
 function subscription_methods:wait(timeout)
