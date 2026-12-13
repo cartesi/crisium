@@ -93,11 +93,21 @@ where options are:
     sentinel or validator (default: sentinel).
 
   --keystore=<file>
-    the keystore of the validator's account, which no other process may use.
-    required by a validator.
+    the keystore of the validator's account, which no other process may use. a validator
+    signs with exactly one of --keystore, --mnemonic and --aws.
 
   --password-file=<file>
-    the file with the keystore's password. required by a validator.
+    the file with the keystore's password. required with --keystore.
+
+  --mnemonic=<file>
+    the file with the mnemonic phrase the validator's account derives from.
+
+  --mnemonic-index=<index>
+    the index of the validator's account among those the mnemonic derives (default: 0).
+
+  --aws
+    sign with a key in AWS KMS, which AWS_KMS_KEY_ID names. cast reads the key id, the
+    region and the credentials from the environment.
 
   --player=<module>[:<argument>...]
     replace a validator's honest player. the Lua module <module> returns a constructor,
@@ -313,6 +323,28 @@ local options = {
         "file",
     },
     {
+        "--mnemonic=",
+        function(_, _, value)
+            cmdline.mnemonic = value
+        end,
+        "file",
+    },
+    {
+        "--mnemonic-index=",
+        function(_, _, value)
+            local number = math.tointeger(tonumber(value))
+            fatal_assert(errors.EXIT_SETUP_ERROR, number and number >= 0, "invalid mnemonic index")
+            cmdline.mnemonic_index = number
+        end,
+        "number",
+    },
+    {
+        "--aws",
+        function()
+            cmdline.aws = true
+        end,
+    },
+    {
         "--player=",
         function(_, _, value)
             local fields = {}
@@ -501,13 +533,30 @@ for _, argument in ipairs(arg) do
 end
 local validator = cmdline.mode == "validator"
 local required = { "rpc", "application", "state", "checkpoints", "dave" }
-if validator then
-    table.move({ "keystore", "password_file" }, 1, 2, #required + 1, required)
-else
+if not validator then
     fatal_assert(errors.EXIT_SETUP_ERROR, cmdline.player_module == nil, "a sentinel computes only honest claims")
 end
 for _, name in ipairs(required) do
     fatal_assert(errors.EXIT_SETUP_ERROR, cmdline[name], "missing --" .. name:gsub("_", "-"))
+end
+if validator then
+    local accounts = (cmdline.keystore and 1 or 0) + (cmdline.mnemonic and 1 or 0) + (cmdline.aws and 1 or 0)
+    fatal_assert(
+        errors.EXIT_SETUP_ERROR,
+        accounts == 1,
+        "a validator signs with exactly one of --keystore, --mnemonic and --aws"
+    )
+    fatal_assert(errors.EXIT_SETUP_ERROR, not cmdline.keystore or cmdline.password_file, "missing --password-file")
+    fatal_assert(
+        errors.EXIT_SETUP_ERROR,
+        cmdline.keystore or not cmdline.password_file,
+        "--password-file needs --keystore"
+    )
+    fatal_assert(
+        errors.EXIT_SETUP_ERROR,
+        cmdline.mnemonic or not cmdline.mnemonic_index,
+        "--mnemonic-index needs --mnemonic"
+    )
 end
 -- Only a validator signs, so only it loads the signer
 local signing = validator and require("crisium.signer")
@@ -593,7 +642,14 @@ local template_hash = assert(chain:call(app, abi:calldata("getTemplateHash", {})
 local geometry = bridge.read_geometry(chain, abi, factory)
 local budgets = bridge.read_budgets(chain, abi, factory)
 
-local signer = validator and signing.new(cmdline.keystore, cmdline.password_file)
+local signer = validator
+    and signing.new({
+        keystore = cmdline.keystore,
+        password_file = cmdline.password_file,
+        mnemonic = cmdline.mnemonic,
+        mnemonic_index = cmdline.mnemonic_index,
+        aws = cmdline.aws,
+    })
 if not fs.exists(cmdline.state) then
     fs.create_directory(cmdline.state)
 end

@@ -61,11 +61,16 @@ per epoch, from which a relaunched crisium resumes. crisium removes an epoch's i
 the checkpoints and epoch directories of the newest `--keep-epochs` finished epochs (1 by default) and removes older
 ones.
 
-A validator plays the dispute. It signs with an account of its own, which no other process may use.
+A validator plays the dispute. It signs with an account of its own, which no other process may use: a keystore, the
+account at an index of a mnemonic, or a key in AWS KMS.
 
 ```sh
 crisium --mode=validator --keystore=FILE --password-file=FILE ...
+crisium --mode=validator --mnemonic=FILE --mnemonic-index=N ...
+AWS_KMS_KEY_ID=KEY crisium --mode=validator --aws ...
 ```
+
+With `--aws`, `cast` reads the region and the credentials from the environment, as the AWS tools do.
 
 crisium observes inputs at the `finalized` block and dispute events four blocks behind the tip, unless
 `--input-policy` and `--dispute-policy` choose otherwise. With `--ws=URL`, crisium waits for the node to push new block
@@ -123,11 +128,12 @@ so an emulator whose uarch changed is tested with the step that matches it.
 
 | Target | Runs |
 | --- | --- |
-| `test` | The Lua checks, the check of Dave's ABIs, the release tarball test, the bridge, TLS, transaction, proof and player tests, and the smoke demo, for every commit |
+| `test` | The Lua checks, the check of Dave's ABIs, the release tarball test, the bridge, TLS, signer, transaction, proof and player tests, and the smoke demo, for every commit |
 | `test-end-to-end` | The demo with disputes, with a restart and with a reorg, for changes to persistence or the bridge, and before releases |
 | `test-prt-bridge` | The demo with the current sources on the host, with only Anvil in the PRT image |
 | `test-prt-bridge-unit` | The bridge tests |
 | `test-tls` | The TLS tests, against a local node with a certificate from a CA the test makes |
+| `test-signer` | The tests of the mnemonic and AWS KMS signers, against a local fake of KMS |
 | `test-prt-transactions` | The transaction tests, on Anvil |
 | `test-prt-proofs` | The proof tests, on a chain of their own |
 | `test-player` | The player tests, with synthetic state and then against the fixture machines |

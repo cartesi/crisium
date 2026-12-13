@@ -16,7 +16,7 @@ local rollups_out = M.dave_directory .. "/cartesi-rollups/contracts/out"
 
 -- The account of the local wallet with this index. Index 0 is the deployer.
 function M.signer(index)
-    return signing.new("wallets/player-" .. index, "wallets/password")
+    return signing.new({ keystore = "wallets/player-" .. index, password_file = "wallets/password" })
 end
 
 function M.deploy(chain, initial_hash)

@@ -159,17 +159,21 @@ for index, player in ipairs(players) do
         "--ws=" .. rpc_url:gsub("^http", "ws"),
     }
     if player.mode ~= "sentinel" then
-        local account = assert(signers[player.label], "player has no account")
+        -- The honest validator signs with the mnemonic the wallets come from, and the others with their
+        -- keystores, so both kinds of account sign disputes.
+        local wallet_index = assert(SIGNER_INDICES[player.label], "player has no account")
+        local account = player.label == "honest"
+                and { "--mnemonic=wallets/mnemonic", "--mnemonic-index=" .. wallet_index }
+            or { "--keystore=wallets/player-" .. wallet_index, "--password-file=wallets/password" }
+        table.move(account, 1, 2, #arguments + 1, arguments)
         table.move({
-            "--keystore=" .. account.keystore,
-            "--password-file=" .. account.password_file,
             "--bump-blocks=" .. (os.getenv("PRT_FEE_BUMP_BLOCKS") or "3"),
             "--bump-percent=" .. (os.getenv("PRT_FEE_BUMP_PERCENT") or "15"),
             "--max-fee=" .. (os.getenv("PRT_MAX_FEE_PER_GAS") or "100000000000"),
             -- Above Anvil's suggested 1 gwei, which the demo's inputs pay, by the player's own amount
             "--min-priority-fee=" .. (1000000000 + index),
             "--max-priority-fee=" .. (os.getenv("PRT_MAX_PRIORITY_FEE_PER_GAS") or "10000000000"),
-        }, 1, 7, #arguments + 1, arguments)
+        }, 1, 5, #arguments + 1, arguments)
         if player.player then
             arguments[#arguments + 1] = "--player=" .. player.player
         end

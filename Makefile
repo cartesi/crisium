@@ -107,12 +107,15 @@ run-prt-bridge:
 
 PRT_MODE ?= disputes
 PRT_TEST_COMMAND ?= bash tests/demo.sh $(PRT_MODE)
-.PHONY: test-prt-bridge test-prt-bridge-unit test-tls test-prt-transactions test-prt-proofs prt-container-exec
+.PHONY: test-prt-bridge test-prt-bridge-unit test-tls test-signer test-prt-transactions test-prt-proofs prt-container-exec
 test-prt-bridge-unit: PRT_TEST_COMMAND = lua5.4 tests/bridge-test.lua
 test-prt-bridge-unit: prt-container-exec
 
 test-tls: PRT_TEST_COMMAND = bash tests/tls-test.sh
 test-tls: prt-container-exec
+
+test-signer: PRT_TEST_COMMAND = bash tests/signer-test.sh
+test-signer: prt-container-exec
 
 test-prt-transactions: PRT_TEST_COMMAND = bash tests/demo.sh transactions
 test-prt-transactions: prt-container-exec
@@ -271,6 +274,7 @@ test:
 	$(MAKE) test-release-tarball
 	$(MAKE) test-prt-bridge-unit
 	$(MAKE) test-tls
+	$(MAKE) test-signer
 	$(MAKE) test-prt-transactions
 	$(MAKE) test-prt-proofs
 	$(MAKE) test-player
