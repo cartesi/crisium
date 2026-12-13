@@ -468,6 +468,8 @@ do
     fails({ "--mode=other" }, "invalid mode: other", EXIT_SETUP_ERROR)
     fails({ "--player=crisium.adversary.vandal" }, "a sentinel computes only honest claims", EXIT_SETUP_ERROR)
     fails({ "--player=" }, "missing value for option --player", EXIT_SETUP_ERROR)
+    fails({ "--health-check-address=10000" }, "invalid health check address", EXIT_SETUP_ERROR)
+    fails({ "--health-check-address=localhost:" }, "invalid health check address", EXIT_SETUP_ERROR)
     -- All supported options pass dispatch, including values with '=' and fees outside Lua's range.
     -- No handler module or signer is loaded until the required options have been checked.
     fails({
@@ -490,6 +492,7 @@ do
         "--cleanup=no",
         "--input-policy=finalized",
         "--dispute-policy=4",
+        "--health-check-address=[::1]:10000",
         "--status-socket=status",
         "--ws=ws://localhost",
         "--poll-interval=0.25",

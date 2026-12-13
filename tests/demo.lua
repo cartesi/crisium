@@ -7,6 +7,8 @@ local command = require("crisium.command")
 local rpc_client = require("crisium.rpc")
 local eth = require("crisium.ethereum")
 local socket = require("socket")
+local http = require("socket.http")
+local ltn12 = require("ltn12")
 local prt = require("crisium.player")
 local bridge = require("crisium.bridge")
 local initial_hash = assert(arg[1], "missing template hash")
@@ -136,6 +138,19 @@ local status_server = assert(require("socket.unix").stream())
 assert(status_server:bind(status_path))
 assert(status_server:listen(#players))
 status_server:settimeout(0)
+-- Every player also answers health checks on a port of its own. The system picks the ports among the free ones,
+-- and the probes that hold them stay open until every port is picked, so no two players get the same port.
+do
+    local probes = {}
+    for _, player in ipairs(players) do
+        local probe = assert(socket.bind("127.0.0.1", 0))
+        probes[#probes + 1] = probe
+        player.port = select(2, probe:getsockname())
+    end
+    for _, probe in ipairs(probes) do
+        probe:close()
+    end
+end
 fs.create_directory("players")
 for index, player in ipairs(players) do
     local directory = "players/" .. player.label
@@ -156,6 +171,7 @@ for index, player in ipairs(players) do
         "--input-policy=" .. tostring(input_policy),
         "--dispute-policy=" .. tostring(dispute_policy),
         "--status-socket=" .. status_path,
+        "--health-check-address=127.0.0.1:" .. player.port,
         "--ws=" .. rpc_url:gsub("^http", "ws"),
     }
     if player.mode ~= "sentinel" then
@@ -240,8 +256,43 @@ local function receive_statuses(timeout)
     end
 end
 
+-- How long the demo waits for an answer to a single health check
+local HEALTH_CHECK_TIMEOUT = 0.5
+
+-- The code of the player's answer to a health check of the path, or nil if it does not answer in time
+local function check_health(player, path)
+    local _, code = http.request({
+        url = "http://127.0.0.1:" .. player.port .. path,
+        sink = ltn12.sink.null(),
+        create = function()
+            local tcp = socket.tcp()
+            tcp:settimeout(HEALTH_CHECK_TIMEOUT)
+            return tcp
+        end,
+    })
+    return math.type(code) == "integer" and code or nil
+end
+
 -- Only the demo mines, so the tip stays put while it waits
 local STATUS_TIMEOUT = 600
+
+-- A player answers /livez with 200, and an unknown path with 404. The sentinel, which no drill stops, is
+-- checked once, when every player first follows the chain. It answers between its turns, so a check that times
+-- out is repeated.
+local health_paths_checked = false
+local function check_health_paths()
+    local sentinel = players[#players]
+    local deadline = socket.gettime() + STATUS_TIMEOUT
+    for path, expected in pairs({ ["/livez"] = 200, ["/unknown"] = 404 }) do
+        local code = check_health(sentinel, path)
+        while not code do
+            assert(socket.gettime() < deadline, "the sentinel does not answer health checks")
+            code = check_health(sentinel, path)
+        end
+        assert(code == expected, path .. " answered " .. code .. " instead of " .. expected)
+    end
+    health_paths_checked = true
+end
 
 -- Waits until every player has passed over the current tip without publishing. It returns their
 -- statuses and the earliest block any of them needs. It fails when a player exits, or when some player
@@ -265,6 +316,9 @@ local function await_players()
             end
         end
         if #waiting == 0 then
+            if not health_paths_checked then
+                check_health_paths()
+            end
             return statuses, next_block
         end
         local remaining = deadline - socket.gettime()
