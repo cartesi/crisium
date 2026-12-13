@@ -19,7 +19,8 @@ function M.signer(index)
     return signing.new({ keystore = "wallets/player-" .. index, password_file = "wallets/password" })
 end
 
-function M.deploy(chain, initial_hash)
+-- The application registers the sentries' addresses, if given, under the deployer as sentry manager.
+function M.deploy(chain, initial_hash, sentries)
     local deployer = M.signer(0)
     local artifacts = {}
     local function artifact(name, directory)
@@ -74,7 +75,7 @@ function M.deploy(chain, initial_hash)
             initial_hash,
             10,
             deployer.address,
-            {},
+            sentries or {},
             { deployer.address, 0, 0, 0, zero_address },
             eth.zero,
         })

@@ -148,13 +148,34 @@ local function get_root_claim_budget(self)
     return self.backlog_blocks + self.budgets[0].response
 end
 
+-- The values a view of the consensus returns at the block with the hash, which the observation checks is still
+-- canonical
+local function read_consensus(self, hash, name, arguments, types)
+    local block = { blockHash = hash, requireCanonical = true }
+    local result = assert(self.chain:call(self.consensus, self.abi:calldata(name, arguments), block))
+    return evmu.decode_abi(types, cartesi.fromhex(result))
+end
+
+-- The ID under which the signer claims as a sentry at the block with the hash, or nil when it is not a sentry
+local function get_sentry_id(self, hash)
+    local id = eth.small(read_consensus(self, hash, "getSentryId", { self.signer.address }, "(uint256)")[1])
+    return id > 0 and id or nil
+end
+
+-- Whether every sentry has claimed the staged result of the epoch at the block with the hash, which lets it be
+-- accepted without waiting the claim staging period
+local function do_all_sentries_agree(self, hash)
+    local result =
+        read_consensus(self, hash, "canAcceptStagedTournamentResult", {}, "(bool,bool,bool,uint256,bytes32,bytes32)")
+    assert(result[4] == self.epoch, "staged epoch is not the current one")
+    return result[2]
+end
+
 -- Sentry IDs retain their epoch votes across address rotations. Read both the
 -- bitmap and current registry at the same head as the observation's logs.
 local function missing_sentry_claims(self, hash)
-    local block = { blockHash = hash, requireCanonical = true }
     local function view(name, arguments, types)
-        local result = assert(self.chain:call(self.consensus, self.abi:calldata(name, arguments), block))
-        return evmu.decode_abi(types, cartesi.fromhex(result))[1]
+        return read_consensus(self, hash, name, arguments, types)[1]
     end
     local missing = {}
     for id = 1, eth.small(view("getNumberOfSentries", {}, "(uint256)")) do
@@ -225,6 +246,8 @@ function methods:observe()
     end
     local matches, deleted, recovered, events, sealed = {}, {}, {}, {}, false
     local staged, settled
+    -- The epoch's sentry claims by sentry ID
+    local sentry_claims = {}
     for _, log in ipairs(logs) do
         local event = decode(self, log)
         if event then
@@ -280,6 +303,8 @@ function methods:observe()
                 recovered[event.address] = true
             elseif name == "EpochStaged" and event.address == self.consensus and event.epochNumber == self.epoch then
                 staged = event
+            elseif name == "SentryClaim" and event.address == self.consensus and event.epochNumber == self.epoch then
+                sentry_claims[eth.small(event.sentryId)] = event
             end
         end
     end
@@ -291,6 +316,15 @@ function methods:observe()
         if not settled and head >= sentry_overdue_block then
             missing = missing_sentry_claims(self, hash)
         end
+    end
+    -- A sentry validator whose signer is a registered sentry claims the epoch until it settles, once it has
+    -- computed the root claim. A rotation of the signer's address takes effect at the next observation.
+    local sentry_id, sentries_agree
+    if not settled and self.sentry and self.root_claim then
+        sentry_id = get_sentry_id(self, hash)
+    end
+    if not settled and staged and self.cleanup then
+        sentries_agree = do_all_sentries_agree(self, hash)
     end
     -- This check also covers the contract reads. Failed or orphaned reads never
     -- produce a partial set of missing-claim reports.
@@ -318,6 +352,9 @@ function methods:observe()
         logs = logs,
         staged = staged,
         settled = settled,
+        sentry_claims = sentry_claims,
+        sentry_id = sentry_id,
+        sentries_agree = sentries_agree,
         final_seal_block = final_seal_block,
         sentry_overdue_block = sentry_overdue_block,
         missing_sentry_claims = missing,
@@ -536,9 +573,11 @@ function methods:update_claims(snapshot)
             end
         end
     end
+    -- A sentry claims the root computation's final state, even when its joining window closed without our claim
+    local root_claim = local_claims[self.root]
+    self.root_claim = root_claim
     -- Compare in log order, including computations whose joining window closed without our claim.
     -- Reports belong to the observed logs, so replacement logs after a reorg can report again.
-    local root_claim = local_claims[self.root]
     for _, event in ipairs(snapshot.events) do
         local claim = local_claims[event.address]
         if event.name == "CommitmentJoined" and claim and event.commitment ~= claim.root then
@@ -713,6 +752,22 @@ function methods:jobs(snapshot)
             end
         end
     end
+    -- A sentry's claim is due from the seal until the epoch settles. Once the staged result is past its claim
+    -- staging period, it can be accepted without the claim, which then serves no purpose.
+    local root_claim = self.root_claim
+    if
+        snapshot.sentry_id
+        and root_claim
+        and not snapshot.settled
+        and not snapshot.sentry_claims[snapshot.sentry_id]
+    then
+        local context = snapshot.contexts[self.root]
+        local staging_ends = snapshot.staged
+            and self.claim_staging_period
+            and eth.small(snapshot.staged.log.blockNumber) + self.claim_staging_period
+        add("submitSentryClaim", context, context.creation, 0, staging_ends, root_claim.root)
+    end
+    -- Once every sentry agrees with the staged result, it can be accepted without waiting the claim staging period
     if
         self.cleanup
         and snapshot.staged
@@ -720,11 +775,12 @@ function methods:jobs(snapshot)
         and not snapshot.settled
         and self.claim_staging_period
     then
+        local staging_block = eth.small(snapshot.staged.log.blockNumber)
         add(
             "acceptStagedTournamentResult",
             snapshot.contexts[self.root],
             snapshot.staged,
-            eth.small(snapshot.staged.log.blockNumber) + self.claim_staging_period
+            snapshot.sentries_agree and staging_block or staging_block + self.claim_staging_period
         )
     end
     return jobs
@@ -836,6 +892,10 @@ function methods:prepare(job, tip)
         address, args = context.parent, { context.address }
     elseif kind == "acceptStagedTournamentResult" then
         address, args = self.consensus, { self.epoch }
+    elseif kind == "submitSentryClaim" then
+        local root_claim = self.root_claim
+        assert(root_claim and root_claim.root == job.root, "sentry claim without its root computation")
+        address, args = self.consensus, { self.epoch, root_claim.final_state }
     elseif kind == "stageTournamentResult" then
         local response = payload(self, interact(self, tip, self.budgets[0].response, "prove_outputs_merkle_root"))
         if not response then
@@ -1343,6 +1403,8 @@ local function new(args)
         player = args.player,
         reporter = args.reporter,
         signer = args.signer,
+        -- Whether the signer submits sentry claims while it is a registered sentry
+        sentry = args.sentry,
         label = args.label,
         claims = {},
         reported = {},

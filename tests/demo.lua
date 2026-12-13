@@ -41,12 +41,6 @@ assert(test_sentinel ~= "stop-honest" or mode ~= "smoke", "stop-honest needs an 
 -- and the demo's inputs pay a different priority fee, so a run repeats exactly.
 assert(miner:rpc("anvil_setBlockTimestampInterval", { 12 }))
 local deploy = require("deploy")
-local deployment = deploy.deploy(chain, initial_hash)
-assert(miner:rpc("evm_setAutomine", { false }))
-local signer = deploy.signer
-local deployer, abi = deployment.deployer, deployment.abi
-local factory, input_box = deployment.factory, deployment.input_box
-local app, consensus, staging_period = deployment.app, deployment.consensus, deployment.staging_period
 -- Each player signs with the same account in every epoch, so its journal follows one account.
 local SIGNER_INDICES = {
     vandal = 1,
@@ -59,11 +53,19 @@ local SIGNER_INDICES = {
     vandal_2 = 8,
 }
 -- The account of every player, and the player each account belongs to.
+local signer = deploy.signer
 local signers, labels = {}, {}
 for label, index in pairs(SIGNER_INDICES) do
     signers[label] = signer(index)
     labels[signers[label].address] = label
 end
+-- The honest validator is the application's only sentry, so every epoch it settles needs its sentry claim, and
+-- the sentinel expects it
+local deployment = deploy.deploy(chain, initial_hash, { signers.honest.address })
+assert(miner:rpc("evm_setAutomine", { false }))
+local deployer, abi = deployment.deployer, deployment.abi
+local factory, input_box = deployment.factory, deployment.input_box
+local app, consensus, staging_period = deployment.app, deployment.consensus, deployment.staging_period
 fs.write_file(
     json.encode({
         factory = factory,
@@ -193,6 +195,9 @@ for index, player in ipairs(players) do
         if player.player then
             arguments[#arguments + 1] = "--player=" .. player.player
         end
+        -- Every validator would claim as a sentry, but only the honest one is registered, so the others claim
+        -- nothing
+        arguments[#arguments + 1] = "--sentry"
     end
     local supervisor = command.run({
         "sh",
@@ -765,6 +770,18 @@ local function play(session)
                 )
                 -- The settled result is the honest player's, so the winner holds the honest claim
                 check_dispute(session, snapshot, assert(standing, "the settled root has no winner").dangling)
+                -- The honest validator, the only sentry, claimed the settled machine, so the staged result was
+                -- accepted before the claim staging period ended
+                local sentry_claim = assert(snapshot.sentry_claims[1], "the honest sentry did not claim the epoch")
+                assert(
+                    sentry_claim.postEpochMachineStateHash == snapshot.settled.initialMachineStateHash,
+                    "the honest sentry claimed another machine"
+                )
+                assert(
+                    eth.small(snapshot.settled.log.blockNumber) - eth.small(snapshot.staged.log.blockNumber)
+                        < staging_period,
+                    "the staged result waited the claim staging period"
+                )
                 io.stderr:write(
                     "Epoch ",
                     session.epoch,

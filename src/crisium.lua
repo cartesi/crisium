@@ -18,7 +18,8 @@
 -- closes within --warning-blocks=N blocks (10 by default) or has closed, and stalled_action for an
 -- action without a window that has been due for that many blocks. It also reports sentry_claim_missing
 -- when a registered sentry has not claimed an unsettled epoch --backlog-blocks blocks plus one response
--- budget after the seal became final. A validator plays the dispute.
+-- budget after the seal became final. A validator plays the dispute. With --sentry, a validator whose account is
+-- one of the application's registered sentries also submits the sentry claim of each epoch.
 --
 -- crisium --help describes every option.
 local cartesi = require("cartesi")
@@ -108,6 +109,12 @@ where options are:
   --aws
     sign with a key in AWS KMS, which AWS_KMS_KEY_ID names. cast reads the key id, the
     region and the credentials from the environment.
+
+  --sentry
+    while the validator's account is a registered sentry of the application, claim each
+    epoch's final machine state as that sentry, unless the staged result is past its claim
+    staging period. crisium reads the account's sentry id at each observation, so a
+    rotation takes effect at once.
 
   --player=<module>[:<argument>...]
     replace a validator's honest player. the Lua module <module> returns a constructor,
@@ -350,6 +357,12 @@ local options = {
         end,
     },
     {
+        "--sentry",
+        function()
+            cmdline.sentry = true
+        end,
+    },
+    {
         "--player=",
         function(_, _, value)
             local fields = {}
@@ -549,6 +562,7 @@ local validator = cmdline.mode == "validator"
 local required = { "rpc", "application", "state", "checkpoints", "dave" }
 if not validator then
     fatal_assert(errors.EXIT_SETUP_ERROR, cmdline.player_module == nil, "a sentinel computes only honest claims")
+    fatal_assert(errors.EXIT_SETUP_ERROR, not cmdline.sentry, "a sentinel signs no sentry claim")
 end
 for _, name in ipairs(required) do
     fatal_assert(errors.EXIT_SETUP_ERROR, cmdline[name], "missing --" .. name:gsub("_", "-"))
@@ -664,6 +678,23 @@ local signer = validator
         mnemonic_index = cmdline.mnemonic_index,
         aws = cmdline.aws,
     })
+-- The role a sentry validator starts with. Each observation reads it again, so a rotation takes effect at once.
+if cmdline.sentry then
+    local calldata = abi:calldata("getSentryId", { signer.address })
+    local sentry_id =
+        eth.small(evmu.decode_abi("(uint256)", cartesi.fromhex(assert(chain:call(consensus, calldata))))[1])
+    if sentry_id > 0 then
+        io.stderr:write("The signer ", signer.address, " is sentry ", sentry_id, " of the consensus ", consensus, ".\n")
+    else
+        io.stderr:write(
+            "The signer ",
+            signer.address,
+            " is not a sentry of the consensus ",
+            consensus,
+            ", so it submits no sentry claim.\n"
+        )
+    end
+end
 if not fs.exists(cmdline.state) then
     fs.create_directory(cmdline.state)
 end
@@ -871,6 +902,7 @@ local function open_epochs()
             ),
             signer = signer,
             sentinel = not validator,
+            sentry = cmdline.sentry,
             warning_blocks = cmdline.warning_blocks,
             backlog_blocks = cmdline.backlog_blocks,
             label = label,
