@@ -72,6 +72,10 @@ AWS_KMS_KEY_ID=KEY crisium --mode=validator --aws ...
 
 With `--aws`, `cast` reads the region and the credentials from the environment, as the AWS tools do.
 
+With `--sentry`, a validator whose account is one of the application's registered sentries also acts as that
+sentry, and claims the final machine state of each epoch it computes. Every validator accepts a staged result as
+soon as every sentry agrees with it, instead of after the claim staging period.
+
 crisium observes inputs at the `finalized` block and dispute events four blocks behind the tip, unless
 `--input-policy` and `--dispute-policy` choose otherwise. With `--ws=URL`, crisium waits for the node to push new block
 headers, and still reads the tip once per `--poll-interval` in case it missed one. `crisium --help` describes every

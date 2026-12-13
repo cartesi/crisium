@@ -31,6 +31,10 @@ the crisium of machine-emulator v0.23.0.
   `crisium-avert.sh` stops
 - Added a backoff to `crisium-avert.sh`, from 1 second up to a minute
 - Added the `--health-check-address` option, which answers health checks at `/livez` over HTTP
+- Added the `--sentry` option, with which a validator whose account is a registered sentry submits each epoch's
+  sentry claim
+- Changed acceptance to be due at the staging block when every sentry agrees with the staged result, instead of
+  after the claim staging period
 - Added the `--mnemonic`, `--mnemonic-index` and `--aws` options, which sign with an account a mnemonic derives or
   with a key in AWS KMS instead of a keystore
 - Added `CRISIUM_RPC` and `CRISIUM_WS`, which hold the endpoints when `--rpc` and `--ws` are absent, so that a URL

@@ -506,6 +506,20 @@ block plus the blocks between the tip and the finalized block. That is a
 monitoring threshold, not a contract deadline for sentry claims. These reports
 do not submit sentry claims.
 
+With `--sentry`, a validator whose account is a registered sentry submits the
+sentry claim itself. Once it has computed the root claim, each observation of an
+unsettled epoch reads its account's sentry ID at the observation's block hash, so
+a rotation of the address takes effect at the next observation. While no
+`SentryClaim` of that ID for the epoch is observed, it submits `submitSentryClaim`
+with the root claim's final machine state. It does so even when the root join's
+window closed without its join. The contract accepts the claim from the seal
+until the settlement, but once a staged result is past its claim staging period
+it can be accepted without the claim, so the claim's window ends there. When
+every sentry agrees with the staged result, which the consensus reports through
+`canAcceptStagedTournamentResult`, acceptance is due at the staging block instead
+of after the claim staging period, for a validator and for a sentinel's
+expectations alike.
+
 A sentinel also expects each join and move of the honest commitment within the
 budget Dave's clocks give it, read from the tournament factory. A move is due
 from the match event that calls for it and has the response budget of its

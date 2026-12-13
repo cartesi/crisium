@@ -467,6 +467,7 @@ do
     fails({ "--dispute-policy=-1" }, "observation policy must be", EXIT_SETUP_ERROR)
     fails({ "--mode=other" }, "invalid mode: other", EXIT_SETUP_ERROR)
     fails({ "--player=crisium.adversary.vandal" }, "a sentinel computes only honest claims", EXIT_SETUP_ERROR)
+    fails({ "--sentry" }, "a sentinel signs no sentry claim", EXIT_SETUP_ERROR)
     fails({ "--player=" }, "missing value for option --player", EXIT_SETUP_ERROR)
     fails({ "--health-check-address=10000" }, "invalid health check address", EXIT_SETUP_ERROR)
     fails({ "--health-check-address=localhost:" }, "invalid health check address", EXIT_SETUP_ERROR)
@@ -1012,6 +1013,11 @@ snapshot.staged = { log = { blockHash = "staging", blockNumber = "0x14", logInde
 snapshot.staged_result_matches = true
 assert(ready_at(29) == "")
 assert(ready_at(30) == "acceptStagedTournamentResult:one,acceptStagedTournamentResult:two")
+-- Once every sentry agrees with the staged result, acceptance is due at the staging block
+snapshot.sentries_agree = true
+assert(ready_at(19) == "")
+assert(ready_at(20) == "acceptStagedTournamentResult:one,acceptStagedTournamentResult:two")
+snapshot.sentries_agree = nil
 snapshot.settled = {}
 assert(ready_at(30) == "")
 
@@ -2747,6 +2753,57 @@ do
         assert(not acceptance(unavailable, good), "missing local computation allowed acceptance")
     end
 
+    -- A validator whose signer is a registered sentry claims the root computation's final state for the epoch
+    -- once, until the epoch settles, even after its joining window closed without its join. Once a result is
+    -- staged, the claim's window ends with the claim staging period. Another sentry's claim does not count as its
+    -- own.
+    do
+        local function sentry_claim_job(claimant, view)
+            for _, job in ipairs(claimant:jobs(view)) do
+                if job.kind == "submitSentryClaim" then
+                    return job
+                end
+            end
+        end
+        local view = new_view("alice")
+        view.sentry_claims = {}
+        local sentry = new_client()
+        sentry.epoch = evmu.bint(7)
+        sentry.abi = {
+            calldata = function(_, name, arguments)
+                return { name = name, arguments = arguments }
+            end,
+        }
+        sentry:update_claims(view)
+        assert(not sentry_claim_job(sentry, view), "a signer that is not a sentry claimed")
+        view.sentry_id = 2
+        local job = assert(sentry_claim_job(sentry, view), "a sentry did not claim")
+        assert(job.root == root_claim.root and job.first == 0 and job.last == math.maxinteger)
+        local transaction = assert(sentry:prepare(job, view.tip))
+        assert(transaction.to == "consensus" and transaction.data.name == "submitSentryClaim")
+        assert(
+            transaction.data.arguments[1] == sentry.epoch and transaction.data.arguments[2] == root_claim.final_state,
+            "the sentry claim is not the root computation's final state"
+        )
+        view.contexts.root.joined = {}
+        sentry:update_claims(view)
+        assert(not sentry.claims.root and sentry_claim_job(sentry, view), "an unjoined root claim was not claimed")
+        view.sentry_claims[1] = {}
+        assert(sentry_claim_job(sentry, view), "another sentry's claim counted as the signer's")
+        view.sentry_claims[2] = {}
+        assert(not sentry_claim_job(sentry, view), "a sentry claimed twice")
+        view.sentry_claims[2] = nil
+        sentry.claim_staging_period = 10
+        view.staged = { log = { blockHash = "staging", blockNumber = "0x14", logIndex = "0x0" } }
+        job = assert(sentry_claim_job(sentry, view), "a staged result stopped the sentry claim")
+        assert(job.last == 30, "the sentry claim outlasted the claim staging period")
+        view.staged = nil
+        view.settled = {}
+        assert(not sentry_claim_job(sentry, view), "a sentry claimed a settled epoch")
+        local unbuilt = new_client()
+        assert(not sentry_claim_job(unbuilt, new_view("alice")), "a sentry claimed before computing the root claim")
+    end
+
     -- A prepared acceptance is rechecked against the refreshed branch before publication. An already
     -- pending acceptance becomes obsolete when a replacement staging event disagrees with local execution.
     do
@@ -3279,6 +3336,16 @@ do
             call = function(_, address, data, block)
                 assert(address == "consensus")
                 assert(block.blockHash == "block" .. state.head .. state.branch and block.requireCanonical)
+                -- Whether the sentries agree with the staged result only schedules acceptance, which this test
+                -- does not check, so the read is not counted
+                if data.name == "canAcceptStagedTournamentResult" then
+                    return cartesi.tohex(
+                        evmu.encode_abi(
+                            "(bool,bool,bool,uint256,bytes32,bytes32)",
+                            { true, false, false, monitored_epoch, hash, hash }
+                        )
+                    )
+                end
                 state.calls = state.calls + 1
                 local name, arguments = data.name, data.arguments
                 if name == "getNumberOfSentries" then
