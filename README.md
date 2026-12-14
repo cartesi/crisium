@@ -178,7 +178,8 @@ The demo targets accept these variables.
 
 These values are demo settings, not a guarantee of timely inclusion or of safety against reorgs.
 
-Each demo run creates a directory under `cache/prt-chain/`, or under the absolute host path in `PRT_OUTPUT_DIR`.
+Each demo run writes to `cache/prt-chain/run/`, or to `run/` under the absolute host path in `PRT_OUTPUT_DIR`, and
+replaces the previous run's files.
 
 | Path | Contents |
 | --- | --- |
