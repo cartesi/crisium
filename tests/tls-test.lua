@@ -71,8 +71,8 @@ subscription.websocket.tcp:close()
 -- The certificate names localhost, not its address.
 assert_refused("https://127.0.0.1:" .. port, "the certificate of 127.0.0.1 does not name it")
 
--- A node that stops answering fails a request after the timeout of the client, during the TLS handshake and
--- after it. Each client here waits up to 1 second.
+-- A node that stops answering fails a request or a subscription after the timeout of the client, during the
+-- TLS handshake and after it. Each client here waits up to 1 second.
 local function assert_times_out(message, f, ...)
     local start = socket.gettime()
     local ok, err = pcall(f, ...)
@@ -83,10 +83,16 @@ local function request(url, method)
     local client = rpc_client.new(url, 1)
     return client:rpc(method)
 end
+local function subscribe(url)
+    return websocket.new_head_subscription(url, 1)
+end
 local silent_server = assert(socket.bind("127.0.0.1", 0))
 local silent_url = "localhost:" .. select(2, silent_server:getsockname())
--- The connection waits in the listen queue, so no one answers the handshake
+-- The connection waits in the listen queue, so no one answers the handshake or the opening of the WebSocket
 assert_times_out("TLS handshake with localhost", request, "https://" .. silent_url, "eth_chainId")
+assert_times_out("TLS handshake with localhost", subscribe, "wss://" .. silent_url)
+assert_times_out("timeout", subscribe, "ws://" .. silent_url)
 silent_server:close()
 assert_times_out("RPC HTTP failure", request, "https://localhost:" .. port, "test_silence")
+assert_times_out("the node did not answer the subscription", subscribe, "wss://localhost:" .. port .. "/silence")
 print("crisium reaches a node over TLS whose certificate names its host and comes from a trusted CA.")

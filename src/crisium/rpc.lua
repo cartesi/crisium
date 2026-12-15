@@ -168,8 +168,8 @@ function methods:publish(raw)
     return self:rpc("eth_sendRawTransaction", { raw })
 end
 
--- A chain at an http:// or https:// URL. Each request waits for its answer up to the timeout in seconds, 60 by
--- default, or as long as it takes when the timeout is false.
+-- A chain at an http:// or https:// URL. Each request waits for its answer up to the timeout in seconds,
+-- transport.DEFAULT_TIMEOUT by default, or as long as it takes when the timeout is false.
 function M.new(url, timeout)
     assert(type(url) == "string")
     local endpoint = transport.parse_url(url, "http")
@@ -183,7 +183,7 @@ function M.new(url, timeout)
         url = url,
         endpoint = endpoint,
         host_header = endpoint.host .. ":" .. endpoint.port,
-        timeout = timeout == nil and 60 or timeout,
+        timeout = timeout == nil and transport.DEFAULT_TIMEOUT or timeout,
     }, { __index = methods })
 end
 

@@ -1,7 +1,8 @@
 -- A TLS node for tls-test.sh. It serves one connection at a time with the certificate and key given as the first
 -- two arguments, on a port it writes to the file given as the third. A POST is answered with the number of the
--- connection it arrived on, except a test_silence request, which is never answered, and a WebSocket subscription
--- with one header. It serves until it is killed.
+-- connection it arrived on, except a test_silence request, which is never answered. A WebSocket subscription is
+-- answered with one header, except at the path /silence, where it is never answered. It serves until it is
+-- killed.
 local socket = require("socket")
 local ssl = require("ssl")
 local json = require("dkjson")
@@ -47,7 +48,7 @@ local function send_frame(connection, text)
     assert(connection:send(string.pack(">BB", 0x81, #text) .. text))
 end
 
-local function serve_websocket(connection, headers)
+local function serve_websocket(connection, request_line, headers)
     assert(connection:send(table.concat({
         "HTTP/1.1 101 Switching Protocols",
         "Upgrade: websocket",
@@ -58,6 +59,10 @@ local function serve_websocket(connection, headers)
     }, "\r\n")))
     local request = assert(json.decode(receive_frame(connection)))
     assert(request.method == "eth_subscribe")
+    if request_line:match("^GET /silence ") then
+        connection:receive("*a")
+        return
+    end
     send_frame(connection, json.encode({ jsonrpc = "2.0", id = request.id, result = "0x5" }))
     local header = { number = "0x7" }
     local params = { subscription = "0x5", result = header }
@@ -74,7 +79,7 @@ local function serve(connection, number)
         end
         local headers = receive_headers(connection)
         if line:match("^GET ") then
-            return serve_websocket(connection, headers)
+            return serve_websocket(connection, line, headers)
         end
         local request = assert(json.decode(assert(connection:receive(tonumber(headers["content-length"])))))
         if request.method == "test_silence" then
