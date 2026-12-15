@@ -81,9 +81,9 @@ local function post(self, body)
         close_connection(self)
     end
     if not self.connection then
-        self.connection = transport.connect(self.host, self.port, self.secure, self.timeout or nil)
+        self.connection = transport.connect(self.endpoint, self.timeout or nil)
     end
-    local status, data, closing = try_exchange(self.connection, self.host_header, self.path, body)
+    local status, data, closing = try_exchange(self.connection, self.host_header, self.endpoint.target, body)
     if not status or closing then
         close_connection(self)
     end
@@ -172,22 +172,17 @@ end
 -- default, or as long as it takes when the timeout is false.
 function M.new(url, timeout)
     assert(type(url) == "string")
-    local scheme, host, port, path = url:match("^(https?)://([^:/]+):?(%d*)(/?.*)$")
+    local endpoint = transport.parse_url(url, "http")
     -- The URL may carry an API key, so the error leaves it out.
     fatal_assert(
         errors.EXIT_SETUP_ERROR,
-        host,
+        endpoint,
         "unsupported RPC URL: crisium needs http://host[:port][/path] or https://"
     )
-    local secure = scheme == "https"
-    port = tonumber(port) or (secure and 443 or 80)
     return setmetatable({
         url = url,
-        host = host,
-        port = port,
-        secure = secure,
-        host_header = host .. ":" .. port,
-        path = path ~= "" and path or "/",
+        endpoint = endpoint,
+        host_header = endpoint.host .. ":" .. endpoint.port,
         timeout = timeout == nil and 60 or timeout,
     }, { __index = methods })
 end
