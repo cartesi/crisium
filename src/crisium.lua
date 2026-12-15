@@ -13,11 +13,13 @@
 --
 -- crisium runs as a sentinel by default, or as a validator with --mode=validator. A sentinel signs
 -- nothing and needs no keystore. It computes the honest claims and reports, as anomalies, what a
--- validator should have done and has not: deadline_near and missed_deadline for an action whose window
+-- validator should have done and has not: action_overdue for a join or a move still missing past the
+-- budget the tournament factory gives it, deadline_near and missed_deadline for an action whose window
 -- closes within --warning-blocks=N blocks (10 by default) or has closed, and stalled_action for an
 -- action without a window that has been due for that many blocks. It also reports sentry_claim_missing
--- when an unsettled epoch has been staged for that many observed blocks and a registered sentry has
--- not submitted a claim. A validator plays the dispute.
+-- when a registered sentry has not claimed an unsettled epoch --backlog-blocks blocks plus one response
+-- budget after the seal became final. A validator plays the dispute. With --sentry, a validator whose account is
+-- one of the application's registered sentries also submits the sentry claim of each epoch.
 --
 -- crisium --help describes every option.
 local cartesi = require("cartesi")
@@ -34,6 +36,8 @@ local log_history = require("crisium.log-history")
 local bridge = require("crisium.bridge")
 local websocket = require("crisium.websocket")
 local version = require("crisium.version")
+local errors = require("crisium.errors")
+local fatal_assert = errors.fatal_assert
 
 local function print_help()
     print([=[
@@ -55,7 +59,9 @@ where options are:
     display crisium semantic version and exit.
 
   --rpc=<url>
-    the node's JSON-RPC endpoint. required.
+    the node's JSON-RPC endpoint, an http:// or https:// URL. required, unless
+    CRISIUM_RPC holds it. a URL that carries an API key belongs in CRISIUM_RPC, since
+    every user of the host can read crisium's command line.
 
   --application=<address>
     the application's address, from which crisium discovers the consensus, the input box
@@ -73,6 +79,12 @@ where options are:
     the stored machine of the application's template, from which crisium stores the
     checkpoint of epoch 0 when it is missing.
 
+  --outputs-frontier=<file>
+    the outputs frontier of the outputs the template already commits to, stored as JSON, as
+    cartesi-machine stores it. its root must be the template's outputs Merkle root. without
+    it, crisium does not check the outputs Merkle root of an application whose template
+    commits to outputs. crisium reads it only when it stores the checkpoint of epoch 0.
+
   --dave=<directory>
     a Dave checkout whose contracts are built, with the ABIs crisium reads. by default,
     crisium reads them from the directory in CRISIUM_DAVE_PATH, which the crisium command
@@ -82,11 +94,27 @@ where options are:
     sentinel or validator (default: sentinel).
 
   --keystore=<file>
-    the keystore of the validator's account, which no other process may use.
-    required by a validator.
+    the keystore of the validator's account, which no other process may use. a validator
+    signs with exactly one of --keystore, --mnemonic and --aws.
 
   --password-file=<file>
-    the file with the keystore's password. required by a validator.
+    the file with the keystore's password. required with --keystore.
+
+  --mnemonic=<file>
+    the file with the mnemonic phrase the validator's account derives from.
+
+  --mnemonic-index=<index>
+    the index of the validator's account among those the mnemonic derives (default: 0).
+
+  --aws
+    sign with a key in AWS KMS, which AWS_KMS_KEY_ID names. cast reads the key id, the
+    region and the credentials from the environment.
+
+  --sentry
+    while the validator's account is a registered sentry of the application, claim each
+    epoch's final machine state as that sentry, unless the staged result is past its claim
+    staging period. crisium reads the account's sentry id at each observation, so a
+    rotation takes effect at once.
 
   --player=<module>[:<argument>...]
     replace a validator's honest player. the Lua module <module> returns a constructor,
@@ -119,20 +147,44 @@ where options are:
 
   --warning-blocks=<number>
     report deadline_near for an action whose window closes within <number> blocks,
-    stalled_action for an action without a window that has been due for that many blocks,
-    and sentry_claim_missing when an unsettled epoch has been staged for that many observed
-    blocks without a claim from a registered sentry (default: 10).
+    and stalled_action for an action without a window that has been due for that many
+    blocks (default: 10).
+
+  --backlog-blocks=<number>
+    report falling_behind_inputs when crisium received an input <number> or more blocks ago and
+    has not yet run it. a sentinel expects the root join and each registered sentry's claim
+    within <number> blocks plus one response budget after the seal becomes final (default: 64).
+
+  --machine-cache-capacity=<number>
+    the number of machines the player keeps at input boundaries in each epoch, from the
+    nearest of which it replays to a disputed input (default: 32). an epoch that crisium
+    resumes keeps the capacity it started with.
 
   --anomaly-handler=<module>
-    call the function the Lua module <module> returns with each anomaly's kind and
-    message, instead of printing each anomaly to stderr. the function runs inside crisium's
-    pass, so it must return quickly.
+    call the function the Lua module <module> returns with each anomaly, a table with its
+    kind, label, epoch number and message, and the fields of its kind, instead of printing each
+    anomaly to stderr. the function runs inside crisium's pass, so it must return quickly.
 
-  --status-file=<file>
-    write the player's status to <file> after every pass.
+  --output-handler=<module>
+    call the function the Lua module <module> returns with each output of each accepted
+    input, a table with its label, epoch number, input index, offset in the input, index
+    in the application's outputs tree when crisium knows it, and data. the function runs
+    inside crisium's pass, which it delays. analyze each output there, unless sending it to
+    another process takes less time than the analysis would.
+
+  --health-check-address=<host>:<port>
+    answer health checks over HTTP at <host>:<port>. /livez answers 200, which shows that
+    crisium's loop is still turning. crisium answers between turns, and a turn may compute
+    for a while, so give a probe a timeout longer than that.
+
+  --status-socket=<file>
+    connect to the Unix-domain socket at <file>, send the player's label, and send its
+    status after every pass, each as one line of JSON. tests use it to wait for the players.
 
   --ws=<url>
-    the node's WebSocket endpoint, which pushes new block headers.
+    the node's WebSocket endpoint, a ws:// or wss:// URL, which pushes new block headers.
+    by default, crisium reads it from CRISIUM_WS, if set, which is where a URL that carries
+    an API key belongs.
 
   --poll-interval=<seconds>
     how often crisium reads the tip when no new block header arrives (default: 1).
@@ -152,14 +204,17 @@ where options are:
     the limits of the priority fee per gas, which is the node's suggestion kept within
     them (defaults: 1000000000 and 10000000000).
 
-crisium finds the Lua modules of --player and --anomaly-handler through LUA_PATH_5_4, or
-LUA_PATH when LUA_PATH_5_4 is not set. the crisium command sets LUA_PATH_5_4.
+crisium finds the Lua modules of --player, --anomaly-handler and --output-handler through
+LUA_PATH_5_4, or LUA_PATH when LUA_PATH_5_4 is not set. the crisium command sets
+LUA_PATH_5_4.
 ]=])
 end
 
 local cmdline = {
     mode = "sentinel",
     warning_blocks = 10,
+    backlog_blocks = 64,
+    machine_cache_capacity = 32,
     keep_epochs = 1,
     first_epoch = 0,
     input_policy = "finalized",
@@ -168,6 +223,8 @@ local cmdline = {
     bump_percent = 15,
     poll_interval = 1,
     dave = os.getenv("CRISIUM_DAVE_PATH"),
+    rpc = os.getenv("CRISIUM_RPC"),
+    ws = os.getenv("CRISIUM_WS"),
 }
 
 -- As in cartesi-machine.lua, each entry declares a name, its handler, and an optional
@@ -238,6 +295,13 @@ local options = {
         "dir",
     },
     {
+        "--outputs-frontier=",
+        function(_, _, value)
+            cmdline.outputs_frontier = value
+        end,
+        "file",
+    },
+    {
         "--dave=",
         function(_, _, value)
             cmdline.dave = value
@@ -247,7 +311,11 @@ local options = {
     {
         "--mode=",
         function(_, _, value)
-            assert(value == "sentinel" or value == "validator", "invalid mode: " .. value)
+            fatal_assert(
+                errors.EXIT_SETUP_ERROR,
+                value == "sentinel" or value == "validator",
+                "invalid mode: " .. value
+            )
             cmdline.mode = value
         end,
         "string",
@@ -265,6 +333,34 @@ local options = {
             cmdline.password_file = value
         end,
         "file",
+    },
+    {
+        "--mnemonic=",
+        function(_, _, value)
+            cmdline.mnemonic = value
+        end,
+        "file",
+    },
+    {
+        "--mnemonic-index=",
+        function(_, _, value)
+            local number = math.tointeger(tonumber(value))
+            fatal_assert(errors.EXIT_SETUP_ERROR, number and number >= 0, "invalid mnemonic index")
+            cmdline.mnemonic_index = number
+        end,
+        "number",
+    },
+    {
+        "--aws",
+        function()
+            cmdline.aws = true
+        end,
+    },
+    {
+        "--sentry",
+        function()
+            cmdline.sentry = true
+        end,
     },
     {
         "--player=",
@@ -289,8 +385,26 @@ local options = {
         "--warning-blocks=",
         function(_, _, value)
             local number = math.tointeger(tonumber(value))
-            assert(number and number >= 0, "invalid number of warning blocks")
+            fatal_assert(errors.EXIT_SETUP_ERROR, number and number >= 0, "invalid number of warning blocks")
             cmdline.warning_blocks = number
+        end,
+        "number",
+    },
+    {
+        "--backlog-blocks=",
+        function(_, _, value)
+            local number = math.tointeger(tonumber(value))
+            fatal_assert(errors.EXIT_SETUP_ERROR, number and number >= 0, "invalid number of backlog blocks")
+            cmdline.backlog_blocks = number
+        end,
+        "number",
+    },
+    {
+        "--machine-cache-capacity=",
+        function(_, _, value)
+            local number = math.tointeger(tonumber(value))
+            fatal_assert(errors.EXIT_SETUP_ERROR, number and number > 0, "invalid machine cache capacity")
+            cmdline.machine_cache_capacity = number
         end,
         "number",
     },
@@ -302,10 +416,17 @@ local options = {
         "string",
     },
     {
+        "--output-handler=",
+        function(_, _, value)
+            cmdline.output_handler = value
+        end,
+        "string",
+    },
+    {
         "--keep-epochs=",
         function(_, _, value)
             local number = math.tointeger(tonumber(value))
-            assert(number and number >= 0, "invalid number of kept epochs")
+            fatal_assert(errors.EXIT_SETUP_ERROR, number and number >= 0, "invalid number of kept epochs")
             cmdline.keep_epochs = number
         end,
         "number",
@@ -328,7 +449,7 @@ local options = {
         "--first-epoch=",
         function(_, _, value)
             local number = math.tointeger(tonumber(value))
-            assert(number and number >= 0, "invalid first epoch")
+            fatal_assert(errors.EXIT_SETUP_ERROR, number and number >= 0, "invalid first epoch")
             cmdline.first_epoch = number
         end,
         "number",
@@ -336,14 +457,16 @@ local options = {
     {
         "--bump-blocks=",
         function(_, _, value)
-            cmdline.bump_blocks = assert(math.tointeger(tonumber(value)), "invalid fee bump interval")
+            cmdline.bump_blocks =
+                fatal_assert(errors.EXIT_SETUP_ERROR, math.tointeger(tonumber(value)), "invalid fee bump interval")
         end,
         "number",
     },
     {
         "--bump-percent=",
         function(_, _, value)
-            cmdline.bump_percent = assert(math.tointeger(tonumber(value)), "invalid fee bump percent")
+            cmdline.bump_percent =
+                fatal_assert(errors.EXIT_SETUP_ERROR, math.tointeger(tonumber(value)), "invalid fee bump percent")
         end,
         "number",
     },
@@ -376,16 +499,25 @@ local options = {
         "string",
     },
     {
-        "--status-file=",
+        "--health-check-address=",
         function(_, _, value)
-            cmdline.status_file = value
+            local host, port = value:match("^%[?([^%[%]]+)%]?:(%d+)$")
+            fatal_assert(errors.EXIT_SETUP_ERROR, host, "invalid health check address")
+            cmdline.health_check_host, cmdline.health_check_port = host, tonumber(port)
+        end,
+        "string",
+    },
+    {
+        "--status-socket=",
+        function(_, _, value)
+            cmdline.status_socket = value
         end,
         "file",
     },
     {
         "--poll-interval=",
         function(_, _, value)
-            cmdline.poll_interval = assert(tonumber(value), "invalid poll interval")
+            cmdline.poll_interval = fatal_assert(errors.EXIT_SETUP_ERROR, tonumber(value), "invalid poll interval")
         end,
         "number",
     },
@@ -403,7 +535,7 @@ local function try_named_option(option, argument)
     if name:sub(-1) == "=" then
         if argument:sub(1, #name) == name then
             local value = argument:sub(#name + 1)
-            assert(#value > 0, "missing value for option " .. name:sub(1, -2))
+            fatal_assert(errors.EXIT_SETUP_ERROR, #value > 0, "missing value for option " .. name:sub(1, -2))
             handler(hint, argument, value)
             return true
         end
@@ -424,31 +556,55 @@ for _, argument in ipairs(arg) do
             break
         end
     end
-    assert(matched, "unrecognized option " .. argument)
+    fatal_assert(errors.EXIT_SETUP_ERROR, matched, "unrecognized option " .. argument)
 end
 local validator = cmdline.mode == "validator"
 local required = { "rpc", "application", "state", "checkpoints", "dave" }
-if validator then
-    table.move({ "keystore", "password_file" }, 1, 2, #required + 1, required)
-else
-    assert(cmdline.player_module == nil, "a sentinel computes only honest claims")
+if not validator then
+    fatal_assert(errors.EXIT_SETUP_ERROR, cmdline.player_module == nil, "a sentinel computes only honest claims")
+    fatal_assert(errors.EXIT_SETUP_ERROR, not cmdline.sentry, "a sentinel signs no sentry claim")
 end
 for _, name in ipairs(required) do
-    assert(cmdline[name], "missing --" .. name:gsub("_", "-"))
+    fatal_assert(errors.EXIT_SETUP_ERROR, cmdline[name], "missing --" .. name:gsub("_", "-"))
+end
+if validator then
+    local accounts = (cmdline.keystore and 1 or 0) + (cmdline.mnemonic and 1 or 0) + (cmdline.aws and 1 or 0)
+    fatal_assert(
+        errors.EXIT_SETUP_ERROR,
+        accounts == 1,
+        "a validator signs with exactly one of --keystore, --mnemonic and --aws"
+    )
+    fatal_assert(errors.EXIT_SETUP_ERROR, not cmdline.keystore or cmdline.password_file, "missing --password-file")
+    fatal_assert(
+        errors.EXIT_SETUP_ERROR,
+        cmdline.keystore or not cmdline.password_file,
+        "--password-file needs --keystore"
+    )
+    fatal_assert(
+        errors.EXIT_SETUP_ERROR,
+        cmdline.mnemonic or not cmdline.mnemonic_index,
+        "--mnemonic-index needs --mnemonic"
+    )
 end
 -- Only a validator signs, so only it loads the signer
 local signing = validator and require("crisium.signer")
 local label = cmdline.label or (validator and "honest" or "sentinel")
-local anomaly_handler = cmdline.anomaly_handler and require(cmdline.anomaly_handler)
-assert(
-    anomaly_handler == nil or type(anomaly_handler) == "function",
-    "the anomaly handler module must return a function"
-)
-local new_replacement_player = cmdline.player_module and require(cmdline.player_module)
-assert(
-    new_replacement_player == nil or type(new_replacement_player) == "function",
-    "the player module must return a function"
-)
+-- The function a module an option names returns, or nil without the option.
+local function load_function(module, role)
+    if not module then
+        return nil
+    end
+    local _, loaded = fatal_assert(errors.EXIT_SETUP_ERROR, pcall(require, module))
+    fatal_assert(
+        errors.EXIT_SETUP_ERROR,
+        type(loaded) == "function",
+        "the " .. role .. " module must return a function"
+    )
+    return loaded
+end
+local anomaly_handler = load_function(cmdline.anomaly_handler, "anomaly handler")
+local output_handler = load_function(cmdline.output_handler, "output handler")
+local new_replacement_player = load_function(cmdline.player_module, "player")
 
 -- With PRT_PROFILE=yes, the player times its RPC calls by method, log decoding, each player
 -- handler, and its listener polls and bridge ticks. Its status carries the totals.
@@ -494,20 +650,51 @@ end
 local app = cmdline.application:lower()
 local consensus = call(app, "getOutputsMerkleRootValidator", "(address)"):lower()
 local input_box = call(consensus, "getInputBox", "(address)"):lower()
-assert(call(consensus, "getApplicationContract", "(address)"):lower() == app, "consensus serves another application")
+fatal_assert(
+    errors.EXIT_SETUP_ERROR,
+    call(consensus, "getApplicationContract", "(address)"):lower() == app,
+    "consensus serves another application"
+)
 local factory = call(consensus, "getTournamentFactory", "(address)"):lower()
 local first_block = eth.small(call(consensus, "getDeploymentBlockNumber", "(uint256)"))
+local input_box_block = eth.small(call(input_box, "getDeploymentBlockNumber", "(uint256)"))
 local staging_period = eth.small(call(consensus, "getClaimStagingPeriod", "(uint256)"))
 local state_transition = call(factory, "stateTransition", "(address)"):lower()
-assert(
+fatal_assert(
+    errors.EXIT_SETUP_ERROR,
     chain:call(state_transition, evmu.encode_calldata_hex("UARCH_PRISTINE_STATE_HASH()", {}))
         == cartesi.tohex(cartesi.UARCH_PRISTINE_STATE_HASH),
     "emulator and Solidity pristine uarch hashes differ"
 )
 local template_hash = assert(chain:call(app, abi:calldata("getTemplateHash", {}))):lower()
 local geometry = bridge.read_geometry(chain, abi, factory)
+local budgets = bridge.read_budgets(chain, abi, factory)
 
-local signer = validator and signing.new(cmdline.keystore, cmdline.password_file)
+local signer = validator
+    and signing.new({
+        keystore = cmdline.keystore,
+        password_file = cmdline.password_file,
+        mnemonic = cmdline.mnemonic,
+        mnemonic_index = cmdline.mnemonic_index,
+        aws = cmdline.aws,
+    })
+-- The role a sentry validator starts with. Each observation reads it again, so a rotation takes effect at once.
+if cmdline.sentry then
+    local calldata = abi:calldata("getSentryId", { signer.address })
+    local sentry_id =
+        eth.small(evmu.decode_abi("(uint256)", cartesi.fromhex(assert(chain:call(consensus, calldata))))[1])
+    if sentry_id > 0 then
+        io.stderr:write("The signer ", signer.address, " is sentry ", sentry_id, " of the consensus ", consensus, ".\n")
+    else
+        io.stderr:write(
+            "The signer ",
+            signer.address,
+            " is not a sentry of the consensus ",
+            consensus,
+            ", so it submits no sentry claim.\n"
+        )
+    end
+end
 if not fs.exists(cmdline.state) then
     fs.create_directory(cmdline.state)
 end
@@ -532,7 +719,7 @@ local first_epoch = math.max(cmdline.first_epoch, oldest_checkpoint or 0)
 -- Epoch 0 starts from the application's template. crisium stores its checkpoint from the stored machine in
 -- --template, which must hold the template the application names.
 if first_epoch == 0 and not new_replacement_player and not fs.exists(cmdline.checkpoints .. "/epoch-0") then
-    assert(cmdline.template, "epoch 0 has no checkpoint, so crisium needs --template")
+    fatal_assert(errors.EXIT_SETUP_ERROR, cmdline.template, "epoch 0 has no checkpoint, so crisium needs --template")
     if not fs.exists(cmdline.checkpoints) then
         fs.create_directory(cmdline.checkpoints)
     end
@@ -540,7 +727,8 @@ if first_epoch == 0 and not new_replacement_player and not fs.exists(cmdline.che
         cmdline.template,
         geometry,
         cmdline.checkpoints .. "/epoch-0",
-        cartesi.fromhex(template_hash)
+        cartesi.fromhex(template_hash),
+        cmdline.outputs_frontier
     )
 end
 
@@ -556,7 +744,11 @@ end
 local function remove_input_directory(directory)
     local names = fs.list_directory(directory)
     for _, name in ipairs(names) do
-        assert(name:match("^%d+%.bin$") or name:find(".tmp.", 1, true), "input directory holds a stray file: " .. name)
+        fatal_assert(
+            errors.EXIT_STATE_ERROR,
+            name:match("^%d+%.bin$") or name:find(".tmp.", 1, true),
+            "input directory holds a stray file: " .. name
+        )
     end
     for _, name in ipairs(names) do
         fs.remove_file(directory .. "/" .. name)
@@ -569,7 +761,7 @@ end
 if fs.exists(input_root) then
     for _, name in ipairs(fs.list_directory(input_root)) do
         local number = math.tointeger(tonumber(name:match("^epoch%-(%d+)$")))
-        assert(number, "input root holds a stray name: " .. name)
+        fatal_assert(errors.EXIT_STATE_ERROR, number, "input root holds a stray name: " .. name)
         if number < first_epoch then
             remove_input_directory(input_root .. "/" .. name)
         end
@@ -591,11 +783,12 @@ local transactions = validator
 
 -- The honest player stores each epoch in its own epoch directory and reopens it after a relaunch.
 -- Its epoch seal stores the next epoch's checkpoint. A player from --player gets neither directory.
-local function new_player(dapp, outputs_frontier, epoch_directory, checkpoint_directory)
+local function new_player(dapp, outputs_frontier, reporter, epoch_directory, checkpoint_directory)
     local player_options = {
         label = label,
         previous_outputs_frontier = outputs_frontier,
-        anomaly_handler = anomaly_handler,
+        reporter = reporter,
+        machine_cache_capacity = cmdline.machine_cache_capacity,
     }
     local player
     if new_replacement_player then
@@ -629,11 +822,12 @@ end
 -- still canonical.
 local seal_history = log_history.new(chain)
 
--- The consensus's seal of an epoch, or nil while it is open.
+-- The consensus's seal of an epoch, or nil while it is open. A log the node marked removed resets the
+-- history, and the seal is looked up again at the next call.
 local function get_seal(number)
     local head, hash = chain:head()
     seal_history:observe(head, hash)
-    for _, log in ipairs(seal_history:get_logs(consensus, first_block)) do
+    for _, log in ipairs(seal_history:get_logs(consensus, first_block) or {}) do
         local event = abi:event(log)
         if event and event.name == "EpochSealed" and eth.small(event.epochNumber) == number then
             return event
@@ -641,8 +835,9 @@ local function get_seal(number)
     end
 end
 
--- One listener per epoch, opened once its checkpoint exists and the previous epoch is sealed.
-local listeners, next_epoch = {}, first_epoch
+-- One listener per epoch, opened once its checkpoint exists and the previous epoch is sealed. Each followed
+-- epoch is a record of its listener and of the main loop's schedule for it.
+local epochs, next_epoch = {}, first_epoch
 local function open_epochs()
     while true do
         local checkpoint_directory = cmdline.checkpoints .. "/epoch-" .. next_epoch
@@ -655,14 +850,34 @@ local function open_epochs()
         end
         local dapp, outputs_frontier, manifest = prt.load_epoch_checkpoint(checkpoint_directory)
         if next_epoch == 0 then
-            assert(manifest.final_state_hash:lower() == template_hash, "epoch 0's checkpoint is not the template")
+            fatal_assert(
+                errors.EXIT_SETUP_ERROR,
+                manifest.final_state_hash:lower() == template_hash,
+                "epoch 0's checkpoint is not the template"
+            )
+        end
+        -- A checkpoint has an outputs frontier only if epoch 0's has one, so the first one tells for all
+        if next_epoch == first_epoch and not outputs_frontier then
+            io.stderr:write(
+                "crisium does not check the outputs Merkle root, because the template commits to outputs and the",
+                " checkpoint of epoch 0 was stored without --outputs-frontier.\n"
+            )
         end
         local input_directory = get_input_directory(next_epoch)
         if not fs.exists(input_directory) then
             fs.create_directory(input_directory)
             fs.sync_directory(input_root)
         end
-        listeners[#listeners + 1] = epoch.new({
+        local input_begin = previous_seal and eth.small(previous_seal.inputIndexUpperBound) or 0
+        -- The player reports while it opens the epoch, so the reporter comes first
+        local reporter = epoch.new_reporter({
+            label = label,
+            epoch = next_epoch,
+            input_begin = input_begin,
+            anomaly_handler = anomaly_handler,
+            output_handler = output_handler,
+        })
+        local listener = epoch.new({
             chain = chain,
             transactions = transactions,
             abi = abi,
@@ -671,29 +886,42 @@ local function open_epochs()
             consensus = consensus,
             factory = factory,
             epoch = next_epoch,
-            input_begin = previous_seal and eth.small(previous_seal.inputIndexUpperBound) or 0,
+            input_begin = input_begin,
             initial_hash = cartesi.tohex(dapp.initial_state_hash),
             previous_outputs_merkle_root = previous_seal and manifest.outputs_merkle_root or eth.zero,
             geometry = geometry,
+            budgets = budgets,
             input_directory = input_directory,
+            reporter = reporter,
             player = new_player(
                 dapp,
                 outputs_frontier,
+                reporter,
                 cmdline.state .. "/epoch-" .. next_epoch,
                 cmdline.checkpoints .. "/epoch-" .. (next_epoch + 1)
             ),
             signer = signer,
             sentinel = not validator,
+            sentry = cmdline.sentry,
             warning_blocks = cmdline.warning_blocks,
+            backlog_blocks = cmdline.backlog_blocks,
             label = label,
             cleanup = cmdline.cleanup ~= "no",
             claim_staging_period = staging_period,
             input_policy = cmdline.input_policy,
             dispute_policy = cmdline.dispute_policy,
             first_block = first_block,
-            -- An input logged in the previous seal's block can still belong to this epoch
-            first_input_block = previous_seal and eth.small(previous_seal.log.blockNumber) or first_block,
+            first_input_block = epoch.get_first_input_block(
+                chain,
+                abi,
+                input_box,
+                app,
+                input_box_block,
+                first_block,
+                previous_seal
+            ),
         })
+        epochs[#epochs + 1] = { listener = listener }
         next_epoch = next_epoch + 1
     end
 end
@@ -705,8 +933,8 @@ local oldest_stored, newest_finished = oldest_checkpoint or first_epoch, -1
 local function remove_finished_epochs(epoch_number)
     newest_finished = math.max(newest_finished, epoch_number)
     while oldest_stored <= newest_finished - cmdline.keep_epochs do
-        for _, listener in ipairs(listeners) do
-            if listener.epoch == oldest_stored then
+        for _, followed in ipairs(epochs) do
+            if followed.listener.epoch == oldest_stored then
                 return
             end
         end
@@ -717,93 +945,208 @@ local function remove_finished_epochs(epoch_number)
     end
 end
 
--- One pass over every epoch: each listener polls and, once its epoch is sealed, its dispute bridge
--- ticks. The status reports whether the pass published, the next block it needs, how many of each
--- epoch's inputs it has received, whether each epoch is sealed, and why it stopped, if it did.
-local function pass()
-    open_epochs()
-    local status = { epochs = {}, published = false }
-    local disputes = {}
-    for _, listener in ipairs(listeners) do
-        local dispute = measure("poll", listener.poll, listener)
-        status.epochs[tostring(listener.epoch)] = { inputs = #listener.input_paths, sealed = dispute ~= nil }
-        disputes[#disputes + 1] = dispute
-    end
-    -- Only the newest sealed epoch has deadlines (older ones keep at most bond recoveries), so its bridge
-    -- ticks first and takes the signer's next nonce before them.
-    for i = #disputes, 1, -1 do
-        local dispute = disputes[i]
+-- An epoch's pass over a tip: its listener checks its backlog and polls and, once the epoch is sealed, its
+-- dispute bridge ticks. It returns the epoch's part of the status: how many inputs the listener has received,
+-- whether the epoch is sealed, whether the pass published or must retry, the next block the bridge needs, and why
+-- it stopped, if it did.
+local function pass(listener, tip)
+    listener:check_backlog(tip)
+    local dispute = measure("poll", listener.poll, listener)
+    local result = { inputs = #listener.input_paths, sealed = dispute ~= nil }
+    if dispute then
         local snapshot, published, next_block = measure("tick", dispute.tick, dispute)
         -- A rejected observation leaves the bridge to try again at the same tip.
-        status.retry = status.retry or snapshot == nil
-        status.published = status.published or published
-        if next_block then
-            status.next_block = math.min(status.next_block or next_block, next_block)
-        end
-        status.terminal = status.terminal or dispute.terminal
+        result.retry = snapshot == nil
+        result.published = published
+        result.next_block = next_block
+        result.terminal = dispute.terminal
     end
-    -- A finished epoch has nothing left to do, so its listener, bridge and player are dropped
-    for i = #listeners, 1, -1 do
-        local dispute = listeners[i].dispute
-        if dispute and dispute.finished then
-            local finished = table.remove(listeners, i)
-            io.stderr:write("Epoch ", finished.epoch, ": finished, no longer observed.\n")
-            do
-                local _ <close> = finished.player
-            end
-            remove_input_directory(get_input_directory(finished.epoch))
-            if not new_replacement_player then
-                remove_finished_epochs(finished.epoch)
-            end
+    return result
+end
+
+-- The connection to the test harness. Its first line names the player, so the harness knows whose statuses
+-- follow, and a closed connection tells it the player exited.
+local status_connection
+if cmdline.status_socket then
+    status_connection = assert(require("socket.unix").stream())
+    assert(status_connection:connect(cmdline.status_socket))
+    assert(status_connection:send(json.encode({ label = label }) .. "\n"))
+end
+
+-- The server of health checks, with --health-check-address
+local health_server
+if cmdline.health_check_host then
+    health_server = assert(socket.bind(cmdline.health_check_host, cmdline.health_check_port))
+    health_server:settimeout(0)
+end
+
+-- Each status is one line, so the harness reads them whole and in order.
+local function send_status(status)
+    if status_connection then
+        assert(status_connection:send(json.encode(status) .. "\n"))
+    end
+end
+
+-- How long crisium waits for the request of a health check that connected
+local HEALTH_CHECK_REQUEST_TIMEOUT = 1
+
+-- Answers every health check waiting, then closes its connection. /livez answers 200, and other requests 404.
+local function serve_health_checks()
+    while health_server do
+        local connection = health_server:accept()
+        if not connection then
+            return
         end
+        connection:settimeout(HEALTH_CHECK_REQUEST_TIMEOUT)
+        local line = connection:receive("*l")
+        local path = line and line:match("^GET (%S+) HTTP/1%.%d$")
+        -- The headers are read and ignored
+        while line and line ~= "" do
+            line = connection:receive("*l")
+        end
+        local status = path == "/livez" and "200 OK" or "404 Not Found"
+        -- A client that left gets no answer
+        connection:send(table.concat({
+            "HTTP/1.1 " .. status,
+            "Content-Length: 0",
+            "Connection: close",
+            "",
+            "",
+        }, "\r\n"))
+        connection:close()
+    end
+end
+
+-- The status once every epoch has passed the tip, or nil before then. It reports the tip, whether any
+-- pass over it published or must retry, the earliest block any bridge needs, each epoch's part, and why
+-- crisium stopped, if it did.
+local function get_status(tip, tip_hash)
+    local status = { tip = tip, tip_hash = tip_hash, epochs = {}, published = false, profile = profile }
+    for _, followed in ipairs(epochs) do
+        local passed = followed.passed
+        if not passed or passed.tip_hash ~= tip_hash then
+            return nil
+        end
+        local result = passed.result
+        status.epochs[tostring(followed.listener.epoch)] = { inputs = result.inputs, sealed = result.sealed }
+        status.retry = status.retry or result.retry
+        status.published = status.published or result.published
+        if result.next_block then
+            status.next_block = math.min(status.next_block or result.next_block, result.next_block)
+        end
+        status.terminal = status.terminal or result.terminal
     end
     return status
 end
 
--- One step of work without a deadline for every player, sealed epochs first, and whether any has more.
-local function idle()
-    local more = false
-    for i = #listeners, 1, -1 do
-        local player = listeners[i].player
-        more = player.event_handler.idle(player) or more
+-- Closes a finished epoch's listener, which closes its player, and removes its inputs and, for the honest player,
+-- the files of finished epochs it no longer keeps.
+local function remove_epoch(index)
+    local listener = table.remove(epochs, index).listener
+    io.stderr:write("Epoch ", listener.epoch, ": finished, no longer observed.\n")
+    do
+        local _ <close> = listener
     end
-    return more
-end
-
--- The status replaces the previous one whole, so a reader never sees a partial status.
-local function store_status(status)
-    if cmdline.status_file then
-        local temporary = cmdline.status_file .. ".tmp"
-        fs.write_file(json.encode(status), temporary)
-        assert(os.rename(temporary, cmdline.status_file))
+    remove_input_directory(get_input_directory(listener.epoch))
+    if not new_replacement_player then
+        remove_finished_epochs(listener.epoch)
     end
 end
 
--- A player passes again whenever the tip changes, and right away after a pass that published or
--- must retry. Otherwise it does idle work, one step at a time, checking the tip between steps. With
--- nothing to do, with --ws it waits for the node to push the next header, and reads the tip itself at
--- least once per poll interval in case a header was missed. Otherwise it polls at that interval.
-local heads = cmdline.ws and websocket.new_head_subscription(cmdline.ws)
-local last_hash, again = nil, true
-while true do
-    local tip, tip_hash = chain:head()
-    if again or tip_hash ~= last_hash then
-        -- A new block follows the idle time of the previous one
-        if last_hash and tip_hash ~= last_hash then
-            for _, listener in ipairs(listeners) do
-                listener.player:check_backlog()
-            end
+-- Each epoch works in a task, a coroutine of its own that runs either a pass or one step of idle work. A pass is
+-- due whenever the tip changed since the epoch's last pass, and right away after one that published or must
+-- retry. Otherwise the epoch does idle work, and once it has none it rests until its next pass. A task yields
+-- whenever its player pauses in a long computation, and the epoch's next turn resumes it with the tip. A
+-- suspended task is always resumed before its epoch does anything else, and only an epoch's own task calls into
+-- its player, so no computation is left half done. An error in a task ends crisium. Returns "passed" when the
+-- turn finished a pass, "rested" when the epoch had nothing to do, and "busy" otherwise.
+local function take_turn(followed, tip, tip_hash)
+    local listener = followed.listener
+    local resumed
+    if followed.task then
+        resumed = table.pack(assert(coroutine.resume(followed.task, tip)))
+    else
+        local passed = followed.passed
+        if not passed or passed.tip_hash ~= tip_hash or passed.result.published or passed.result.retry then
+            followed.task, followed.pass = coroutine.create(pass), { tip = tip, tip_hash = tip_hash }
+        elseif followed.resting then
+            return "rested"
+        else
+            followed.task = coroutine.create(listener.idle)
         end
-        local status = pass()
-        status.tip, status.tip_hash, status.profile = tip, tip_hash, profile
-        store_status(status)
-        assert(not status.terminal, status.terminal)
-        last_hash, again = tip_hash, status.published or status.retry
-    elseif not idle() then
-        if heads then
-            heads:wait(cmdline.poll_interval)
+        resumed = table.pack(assert(coroutine.resume(followed.task, listener, tip)))
+    end
+    if coroutine.status(followed.task) == "suspended" then
+        return "busy"
+    end
+    followed.task = nil
+    local finished_pass = followed.pass
+    if finished_pass then
+        finished_pass.result = resumed[2]
+        followed.passed, followed.pass, followed.resting = finished_pass, nil, false
+        return "passed"
+    end
+    followed.resting = not resumed[2]
+    return "busy"
+end
+
+-- The epochs take turns, newest first: only the newest sealed epoch has deadlines (older ones keep at most bond
+-- recoveries), so its bridge takes the signer's next nonce before theirs. After each pass the status is sent
+-- once every epoch has passed the same tip, and a finished epoch is removed. With no epoch open, the status of each
+-- tip is sent as it is read, so a reader still sees crisium follow the chain. New epochs open whenever the tip
+-- changes or a pass finishes. Health checks are answered before every round of turns. While any epoch is
+-- busy, crisium reads the tip once per poll interval, or as soon as --ws pushes a header. With nothing to do, it
+-- waits up to the poll interval for --ws to push a header or a health check to arrive, then reads the tip.
+local heads = cmdline.ws and websocket.new_head_subscription(cmdline.ws)
+local awaited = {}
+awaited[#awaited + 1] = health_server
+awaited[#awaited + 1] = heads
+local tip, tip_hash = chain:head()
+local tip_read_at, open_due = gettime(), true
+while true do
+    serve_health_checks()
+    if open_due then
+        open_epochs()
+        open_due = false
+        if #epochs == 0 then
+            send_status(get_status(tip, tip_hash))
+        end
+    end
+    local busy = false
+    for i = #epochs, 1, -1 do
+        local followed = epochs[i]
+        local turn = take_turn(followed, tip, tip_hash)
+        if turn == "passed" then
+            local passed = followed.passed
+            local status = get_status(passed.tip, passed.tip_hash)
+            if status then
+                send_status(status)
+            end
+            fatal_assert(errors.EXIT_STATE_ERROR, not passed.result.terminal, passed.result.terminal)
+            local dispute = followed.listener.dispute
+            if dispute and dispute.finished then
+                remove_epoch(i)
+            end
+            open_due = true
+        end
+        busy = busy or turn ~= "rested"
+    end
+    local read_due = not busy or (heads and heads:wait(0)) or gettime() - tip_read_at >= cmdline.poll_interval
+    if not busy then
+        if #awaited > 0 then
+            socket.select(awaited, nil, cmdline.poll_interval)
         else
             socket.sleep(cmdline.poll_interval)
         end
+        -- Drain the headers that arrived, since the tip is read next anyway
+        if heads then
+            heads:wait(0)
+        end
+    end
+    if read_due then
+        local previous_hash = tip_hash
+        tip, tip_hash = chain:head()
+        tip_read_at = gettime()
+        open_due = open_due or tip_hash ~= previous_hash
     end
 end

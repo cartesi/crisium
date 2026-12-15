@@ -107,9 +107,15 @@ run-prt-bridge:
 
 PRT_MODE ?= disputes
 PRT_TEST_COMMAND ?= bash tests/demo.sh $(PRT_MODE)
-.PHONY: test-prt-bridge test-prt-bridge-unit test-prt-transactions test-prt-proofs prt-container-exec
+.PHONY: test-prt-bridge test-prt-bridge-unit test-tls test-signer test-prt-transactions test-prt-proofs prt-container-exec
 test-prt-bridge-unit: PRT_TEST_COMMAND = lua5.4 tests/bridge-test.lua
 test-prt-bridge-unit: prt-container-exec
+
+test-tls: PRT_TEST_COMMAND = bash tests/tls-test.sh
+test-tls: prt-container-exec
+
+test-signer: PRT_TEST_COMMAND = bash tests/signer-test.sh
+test-signer: prt-container-exec
 
 test-prt-transactions: PRT_TEST_COMMAND = bash tests/demo.sh transactions
 test-prt-transactions: prt-container-exec
@@ -267,6 +273,8 @@ test:
 	$(MAKE) prt-image-exec CONTAINER_COMMAND='make check-format-lua check-lua check-dave-abis'
 	$(MAKE) test-release-tarball
 	$(MAKE) test-prt-bridge-unit
+	$(MAKE) test-tls
+	$(MAKE) test-signer
 	$(MAKE) test-prt-transactions
 	$(MAKE) test-prt-proofs
 	$(MAKE) test-player
@@ -277,7 +285,7 @@ test-end-to-end:
 	$(MAKE) run-prt-bridge PRT_MODE=disputes PRT_TEST_RESTART=yes
 	$(MAKE) run-prt-bridge PRT_MODE=disputes PRT_TEST_REORG=yes
 
-# Installation assumes only an installed emulator, plus dkjson, LuaSocket and Foundry's cast. The
+# Installation assumes only an installed emulator, plus dkjson, LuaSocket, Foundry's cast, and LuaSec for TLS. The
 # modules go to the Lua path, and the crisium command runs crisium.lua from there.
 PREFIX= /usr
 BIN_RUNTIME_PATH= $(PREFIX)/bin
@@ -294,12 +302,14 @@ CRISIUM_TO_LUA_PATH= \
     src/crisium/durable-driver.lua \
     src/crisium/ephemeral-driver.lua \
     src/crisium/epoch.lua \
+    src/crisium/errors.lua \
     src/crisium/ethereum.lua \
     src/crisium/log-history.lua \
     src/crisium/player.lua \
     src/crisium/rpc.lua \
     src/crisium/signer.lua \
     src/crisium/transactions.lua \
+    src/crisium/transport.lua \
     src/crisium/websocket.lua
 # The scripted adversaries, which install-adversaries adds for --player
 ADVERSARY_TO_LUA_PATH= \

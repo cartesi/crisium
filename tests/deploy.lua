@@ -16,10 +16,11 @@ local rollups_out = M.dave_directory .. "/cartesi-rollups/contracts/out"
 
 -- The account of the local wallet with this index. Index 0 is the deployer.
 function M.signer(index)
-    return signing.new("wallets/player-" .. index, "wallets/password")
+    return signing.new({ keystore = "wallets/player-" .. index, password_file = "wallets/password" })
 end
 
-function M.deploy(chain, initial_hash)
+-- The application registers the sentries' addresses, if given, under the deployer as sentry manager.
+function M.deploy(chain, initial_hash, sentries)
     local deployer = M.signer(0)
     local artifacts = {}
     local function artifact(name, directory)
@@ -46,7 +47,10 @@ function M.deploy(chain, initial_hash)
         encoded_hash == cartesi.tohex(cartesi.UARCH_PRISTINE_STATE_HASH),
         "emulator and Solidity pristine uarch hashes differ"
     )
-    local provider = deploy("CanonicalTournamentParametersProvider", nil, "(uint64,uint64,uint64)", { 1000, 10000, 2 })
+    -- One-second blocks, 10000 seconds of censorship and 10 seconds for an action to land. Dave's clocks
+    -- assume every honest action lands within that response budget of 10 blocks, so it covers the players'
+    -- dispute depth of 4 blocks and the block that includes the action.
+    local provider = deploy("CanonicalTournamentParametersProvider", nil, "(uint64,uint64,uint64)", { 1000, 10000, 10 })
     local factory =
         deploy("MultiLevelTournamentFactory", nil, "(address,address,address)", { implementation, provider, stf })
     local input_box = deploy("InputBox", rollups_out)
@@ -71,7 +75,7 @@ function M.deploy(chain, initial_hash)
             initial_hash,
             10,
             deployer.address,
-            {},
+            sentries or {},
             { deployer.address, 0, 0, 0, zero_address },
             eth.zero,
         })

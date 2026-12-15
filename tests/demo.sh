@@ -28,8 +28,10 @@ lua5.4 "$CRISIUM_DIR/tests/bridge-test.lua"
 fixture=${GAME_TEST_DIR:-$CRISIUM_DIR/cache/game-tests}
 "${MAKE:-make}" -C "$CRISIUM_DIR" RECIPE_TEST_ENV=yes GAME_TEST_DIR="$fixture" prt-demo-fixture
 output_dir=${PRT_OUTPUT_DIR:-$CRISIUM_DIR/cache/prt-chain}
-mkdir -p "$output_dir"
-run_dir=$(mktemp -d "$output_dir/run.XXXXXX")
+# Each run replaces the previous one, since a run leaves more than a gigabyte of machine stores.
+run_dir=$output_dir/run
+rm -rf "$run_dir"
+mkdir -p "$run_dir"
 cd "$run_dir"
 echo "PRT chain artifacts: $run_dir"
 initial_hash=$(cat "$fixture/initial-hash")

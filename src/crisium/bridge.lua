@@ -10,6 +10,8 @@ local fs = require("cartesi.filesystem")
 local hash_tree = require("cartesi.hash-tree")
 local util = require("cartesi.util")
 local prt = require("crisium.player")
+local errors = require("crisium.errors")
+local fatal_assert = errors.fatal_assert
 local M = {}
 local methods = {}
 
@@ -108,6 +110,11 @@ local function event_key(event)
     return log_history.key(event.log)
 end
 
+-- What identifies a job: its kind, the event that calls for it, and the bridge's label
+local function get_job_key(self, kind, event)
+    return event_key(event) .. ":" .. kind .. ":" .. self.label
+end
+
 local function match_key(event)
     return event.address .. ":" .. event.matchIdHash
 end
@@ -127,13 +134,48 @@ local function holds(self, address, root)
     return claim and claim.root == root and claim or nil
 end
 
+-- The block at which the epoch's seal became final: the seal's block plus the finality lag, the blocks between
+-- the tip and the finalized block. A validator that waits for finality computes its root claim from then on.
+local function get_final_seal_block(self)
+    local finalized, _, tip = self.chain:head("finalized")
+    return self.seal_block + tip - finalized
+end
+
+-- The blocks a validator has to submit its root claim, or a sentry its claim, once the seal is final. The claim
+-- is built while the inputs arrive, so what remains is to run the last inputs, which takes no more than the
+-- backlog blocks of a validator that keeps up, and to land the transaction, which takes one response budget.
+local function get_root_claim_budget(self)
+    return self.backlog_blocks + self.budgets[0].response
+end
+
+-- The values a view of the consensus returns at the block with the hash, which the observation checks is still
+-- canonical
+local function read_consensus(self, hash, name, arguments, types)
+    local block = { blockHash = hash, requireCanonical = true }
+    local result = assert(self.chain:call(self.consensus, self.abi:calldata(name, arguments), block))
+    return evmu.decode_abi(types, cartesi.fromhex(result))
+end
+
+-- The ID under which the signer claims as a sentry at the block with the hash, or nil when it is not a sentry
+local function get_sentry_id(self, hash)
+    local id = eth.small(read_consensus(self, hash, "getSentryId", { self.signer.address }, "(uint256)")[1])
+    return id > 0 and id or nil
+end
+
+-- Whether every sentry has claimed the staged result of the epoch at the block with the hash, which lets it be
+-- accepted without waiting the claim staging period
+local function do_all_sentries_agree(self, hash)
+    local result =
+        read_consensus(self, hash, "canAcceptStagedTournamentResult", {}, "(bool,bool,bool,uint256,bytes32,bytes32)")
+    assert(result[4] == self.epoch, "staged epoch is not the current one")
+    return result[2]
+end
+
 -- Sentry IDs retain their epoch votes across address rotations. Read both the
 -- bitmap and current registry at the same head as the observation's logs.
 local function missing_sentry_claims(self, hash)
-    local block = { blockHash = hash, requireCanonical = true }
     local function view(name, arguments, types)
-        local result = assert(self.chain:call(self.consensus, self.abi:calldata(name, arguments), block))
-        return evmu.decode_abi(types, cartesi.fromhex(result))[1]
+        return read_consensus(self, hash, name, arguments, types)[1]
     end
     local missing = {}
     for id = 1, eth.small(view("getNumberOfSentries", {}, "(uint256)")) do
@@ -165,12 +207,12 @@ function methods:observe()
     while #addresses > 0 do
         local announced = {}
         local fetched_logs = history:get_logs_of(addresses, first_blocks)
+        if not fetched_logs then
+            return nil
+        end
         for _, address in ipairs(addresses) do
             fetched[address] = true
             local children, deletions = {}, {}
-            if not history:check(address, fetched_logs[address]) then
-                return nil
-            end
             for _, log in ipairs(fetched_logs[address]) do
                 logs[#logs + 1] = log
                 local event = decode(self, log)
@@ -204,6 +246,8 @@ function methods:observe()
     end
     local matches, deleted, recovered, events, sealed = {}, {}, {}, {}, false
     local staged, settled
+    -- The epoch's sentry claims by sentry ID
+    local sentry_claims = {}
     for _, log in ipairs(logs) do
         local event = decode(self, log)
         if event then
@@ -259,15 +303,28 @@ function methods:observe()
                 recovered[event.address] = true
             elseif name == "EpochStaged" and event.address == self.consensus and event.epochNumber == self.epoch then
                 staged = event
+            elseif name == "SentryClaim" and event.address == self.consensus and event.epochNumber == self.epoch then
+                sentry_claims[eth.small(event.sentryId)] = event
             end
         end
     end
-    local sentry_warning_block, missing
-    if self.sentinel and staged and not settled then
-        sentry_warning_block = eth.small(staged.log.blockNumber) + self.warning_blocks
-        if head >= sentry_warning_block then
+    local final_seal_block, sentry_overdue_block, missing
+    if self.sentinel then
+        final_seal_block = get_final_seal_block(self)
+        sentry_overdue_block = final_seal_block + get_root_claim_budget(self)
+        -- The claims are read at the observed head, so they are overdue once it is past their budget
+        if not settled and head >= sentry_overdue_block then
             missing = missing_sentry_claims(self, hash)
         end
+    end
+    -- A sentry validator whose signer is a registered sentry claims the epoch until it settles, once it has
+    -- computed the root claim. A rotation of the signer's address takes effect at the next observation.
+    local sentry_id, sentries_agree
+    if not settled and self.sentry and self.root_claim then
+        sentry_id = get_sentry_id(self, hash)
+    end
+    if not settled and staged and self.cleanup then
+        sentries_agree = do_all_sentries_agree(self, hash)
     end
     -- This check also covers the contract reads. Failed or orphaned reads never
     -- produce a partial set of missing-claim reports.
@@ -295,9 +352,53 @@ function methods:observe()
         logs = logs,
         staged = staged,
         settled = settled,
-        sentry_warning_block = sentry_warning_block,
+        sentry_claims = sentry_claims,
+        sentry_id = sentry_id,
+        sentries_agree = sentries_agree,
+        final_seal_block = final_seal_block,
+        sentry_overdue_block = sentry_overdue_block,
         missing_sentry_claims = missing,
     }
+end
+
+-- Calls the player's handler name in a coroutine of its own and returns what it returns. Each time the player
+-- pauses, the bridge yields in turn, when it runs in a coroutine, and crisium's loop resumes it with the tip. Once
+-- the tip is budget blocks past since_tip, the tip at which the interaction started, it reports
+-- falling_behind_dispute. Between resumes the bridge only reports: it never calls the player, and it always
+-- resumes it, so no computation is left half done. An error raised here must end crisium, since a caller that
+-- caught it and went on would leave the player in the middle of a computation.
+local function interact(self, since_tip, budget, name, ...)
+    local player = self.player
+    local computation = coroutine.create(player.event_handler[name])
+    local results = table.pack(assert(coroutine.resume(computation, player, ...)))
+    local reported = false
+    while coroutine.status(computation) == "suspended" do
+        if coroutine.isyieldable() then
+            local tip = coroutine.yield()
+            if not reported and tip - since_tip >= budget then
+                reported = true
+                self.reporter:report_anomaly({
+                    kind = "falling_behind_dispute",
+                    detail = string.format(
+                        "%s has run for %d blocks, past its budget of %d",
+                        name,
+                        tip - since_tip,
+                        budget
+                    ),
+                    event_handler_name = name,
+                    elapsed_blocks = tip - since_tip,
+                    budget = budget,
+                })
+            end
+        end
+        results = table.pack(assert(coroutine.resume(computation)))
+    end
+    return table.unpack(results, 2, results.n)
+end
+
+-- The blocks Dave's clocks grant a move in the tournament of context
+local function response_budget(self, context)
+    return self.budgets[eth.small(context.descriptor.level)].response
 end
 
 -- A handler answers with a payload, "nothing" when it has no payload to give, or "done" when its
@@ -313,7 +414,7 @@ local function payload(self, response)
     return response
 end
 
-local function build_claim(self, context)
+local function build_claim(self, context, tip)
     local geometry = self.geometry
     local descriptor, response = context.descriptor
     local height = eth.small(descriptor.height)
@@ -334,7 +435,7 @@ local function build_claim(self, context)
             "root does not match the factory geometry"
         )
         if not claim then
-            response = payload(self, self.player.event_handler.commit_mcycle_claim(self.player))
+            response = payload(self, interact(self, tip, self.budgets[0].commitment, "commit_mcycle_claim"))
             if not response then
                 return nil, false
             end
@@ -349,7 +450,8 @@ local function build_claim(self, context)
         local input, period, offset = coordinates(descriptor.baseCycle, geometry)
         assert(offset == 0, "child starts inside a period")
         if not claim then
-            response = payload(self, self.player.event_handler.commit_uarch_claim(self.player, input, period))
+            response =
+                payload(self, interact(self, tip, self.budgets[1].commitment, "commit_uarch_claim", input, period))
             if not response then
                 return nil, false
             end
@@ -391,25 +493,29 @@ end
 
 -- A staged result must agree with both the computed final state and the outputs Merkle root that machine
 -- holds. Missing local data leaves the comparison unknown, which cannot authorize acceptance.
-local function check_staged_result(self, staged, claim)
+local function check_staged_result(self, staged, claim, tip)
     if not staged or not claim then
         return nil
     end
-    local response = payload(self, self.player.event_handler.prove_outputs_merkle_root(self.player))
+    local response = payload(self, interact(self, tip, self.budgets[0].response, "prove_outputs_merkle_root"))
     local outputs_merkle_root = response and cartesi.tohex(response.tx_buffer_data)
     local outputs_match = outputs_merkle_root and staged.stagedPostEpochOutputsMerkleRoot == outputs_merkle_root
     local matches = staged.stagedPostEpochMachineStateHash == claim.final_state and outputs_match
     if matches == false then
-        self:report_once(
-            event_key(staged),
-            "staged_tournament_result_mismatch",
-            "at epoch %s: staged state %s, outputs %s; local state %s, outputs %s",
-            tostring(self.epoch),
-            staged.stagedPostEpochMachineStateHash,
-            staged.stagedPostEpochOutputsMerkleRoot,
-            claim.final_state,
-            outputs_merkle_root or "unavailable"
-        )
+        self:report_once(event_key(staged), {
+            kind = "staged_tournament_result_mismatch",
+            detail = string.format(
+                "staged state %s, outputs %s; local state %s, outputs %s",
+                staged.stagedPostEpochMachineStateHash,
+                staged.stagedPostEpochOutputsMerkleRoot,
+                claim.final_state,
+                outputs_merkle_root or "unavailable"
+            ),
+            staged_final_state_hash = staged.stagedPostEpochMachineStateHash,
+            staged_outputs_merkle_root = staged.stagedPostEpochOutputsMerkleRoot,
+            local_final_state_hash = claim.final_state,
+            local_outputs_merkle_root = outputs_merkle_root,
+        })
     end
     return matches
 end
@@ -431,7 +537,7 @@ function methods:update_claims(snapshot)
                 -- deciding whether the player holds its child claim.
                 computed = true
             else
-                local claim, built = build_claim(self, context)
+                local claim, built = build_claim(self, context, snapshot.tip)
                 local deadline = joining_deadline(context.descriptor)
                 -- The head must include the last eligible join block before an absent join is conclusive.
                 -- Scheduling still uses the live tip, which can already be past the joining window.
@@ -440,40 +546,75 @@ function methods:update_claims(snapshot)
                     if snapshot.head + 1 < deadline or context.joined[claim.root] then
                         self.claims[context.address] = claim
                     else
-                        self:report_once(context.address, "unjoined_claim", "at tournament %s", context.address)
+                        self:report_once(context.address, {
+                            kind = "unjoined_claim",
+                            detail = string.format(
+                                "local commitment %s was not joined before its window closed at block %d",
+                                claim.root,
+                                deadline
+                            ),
+                            tournament = context.address,
+                            local_commitment = claim.root,
+                            deadline_block = deadline,
+                        })
+                        -- A sentinel expected the join, which leaves the jobs once its window closes
+                        if self.sentinel then
+                            self:report_once(get_job_key(self, "joinTournament", event), {
+                                kind = "missed_deadline",
+                                detail = string.format("joinTournament: its window closed at block %d", deadline),
+                                tournament = context.address,
+                                action = "joinTournament",
+                                deadline_block = deadline,
+                            })
+                        end
                     end
                 end
                 computed = computed or built
             end
         end
     end
+    -- A sentry claims the root computation's final state, even when its joining window closed without our claim
+    local root_claim = local_claims[self.root]
+    self.root_claim = root_claim
     -- Compare in log order, including computations whose joining window closed without our claim.
     -- Reports belong to the observed logs, so replacement logs after a reorg can report again.
-    local root_claim = local_claims[self.root]
     for _, event in ipairs(snapshot.events) do
         local claim = local_claims[event.address]
         if event.name == "CommitmentJoined" and claim and event.commitment ~= claim.root then
-            self:report_once(
-                event_key(event),
-                "conflicting_claim",
-                "at %s: observed %s, locally computed %s",
-                event.address,
-                event.commitment,
-                claim.root
-            )
+            self:report_once(event_key(event), {
+                kind = "conflicting_claim",
+                detail = string.format(
+                    "%s ending in %s by %s, locally computed %s ending in %s",
+                    event.commitment,
+                    event.finalStateHash,
+                    event.submitter,
+                    claim.root,
+                    claim.final_state
+                ),
+                tournament = event.address,
+                commitment = event.commitment,
+                final_state_hash = event.finalStateHash,
+                submitter = event.submitter,
+                local_commitment = claim.root,
+                local_final_state_hash = claim.final_state,
+            })
         elseif event.name == "MatchDeleted" and claim then
             -- The deletion records a loss even if the missed move's window closed between observations.
             local side = event.one == claim.root and 1 or event.two == claim.root and 2
             local winner = eth.small(event.winnerCommitment)
             if side and winner ~= side then
-                self:report_once(
-                    event_key(event),
-                    "lost_match",
-                    "at %s: local commitment %s %s",
-                    event.address,
-                    claim.root,
-                    winner == 0 and "was eliminated with its opponent" or "lost to its opponent"
-                )
+                local outcome = winner == 0 and "eliminated" or "lost"
+                self:report_once(event_key(event), {
+                    kind = "lost_match",
+                    detail = string.format(
+                        "local commitment %s %s",
+                        claim.root,
+                        outcome == "eliminated" and "was eliminated with its opponent" or "lost to its opponent"
+                    ),
+                    tournament = event.address,
+                    local_commitment = claim.root,
+                    outcome = outcome,
+                })
             end
         elseif
             event.name == "SentryClaim"
@@ -482,19 +623,22 @@ function methods:update_claims(snapshot)
             and root_claim
             and event.postEpochMachineStateHash ~= root_claim.final_state
         then
-            self:report_once(
-                event_key(event),
-                "sentry_claim_mismatch",
-                "at epoch %s: sentry %s claimed %s, locally computed %s",
-                tostring(self.epoch),
-                event.sentry,
-                event.postEpochMachineStateHash,
-                root_claim.final_state
-            )
+            self:report_once(event_key(event), {
+                kind = "sentry_claim_mismatch",
+                detail = string.format(
+                    "sentry %s claimed %s, locally computed %s",
+                    event.sentry,
+                    event.postEpochMachineStateHash,
+                    root_claim.final_state
+                ),
+                sentry_address = event.sentry,
+                final_state_hash = event.postEpochMachineStateHash,
+                local_final_state_hash = root_claim.final_state,
+            })
         end
     end
     -- This evidence belongs to this observation, not to a binding or a previously staged result.
-    snapshot.staged_result_matches = check_staged_result(self, snapshot.staged, root_claim)
+    snapshot.staged_result_matches = check_staged_result(self, snapshot.staged, root_claim, snapshot.tip)
     return computed
 end
 
@@ -517,9 +661,8 @@ function methods:jobs(snapshot)
         return jobs
     end
     local function add(kind, context, event, first, last, root)
-        local key = event_key(event) .. ":" .. kind .. ":" .. self.label
         jobs[#jobs + 1] = {
-            key = key,
+            key = get_job_key(self, kind, event),
             kind = kind,
             context = context,
             event = event,
@@ -609,6 +752,22 @@ function methods:jobs(snapshot)
             end
         end
     end
+    -- A sentry's claim is due from the seal until the epoch settles. Once the staged result is past its claim
+    -- staging period, it can be accepted without the claim, which then serves no purpose.
+    local root_claim = self.root_claim
+    if
+        snapshot.sentry_id
+        and root_claim
+        and not snapshot.settled
+        and not snapshot.sentry_claims[snapshot.sentry_id]
+    then
+        local context = snapshot.contexts[self.root]
+        local staging_ends = snapshot.staged
+            and self.claim_staging_period
+            and eth.small(snapshot.staged.log.blockNumber) + self.claim_staging_period
+        add("submitSentryClaim", context, context.creation, 0, staging_ends, root_claim.root)
+    end
+    -- Once every sentry agrees with the staged result, it can be accepted without waiting the claim staging period
     if
         self.cleanup
         and snapshot.staged
@@ -616,11 +775,12 @@ function methods:jobs(snapshot)
         and not snapshot.settled
         and self.claim_staging_period
     then
+        local staging_block = eth.small(snapshot.staged.log.blockNumber)
         add(
             "acceptStagedTournamentResult",
             snapshot.contexts[self.root],
             snapshot.staged,
-            eth.small(snapshot.staged.log.blockNumber) + self.claim_staging_period
+            snapshot.sentries_agree and staging_block or staging_block + self.claim_staging_period
         )
     end
     return jobs
@@ -630,9 +790,9 @@ end
 local try_validate_state_transition_response = util.protect(prt.validate_state_transition_response)
 local try_validity_proof = util.protect(validity_proof)
 
-function methods:prepare(job)
+function methods:prepare(job, tip)
     local context, event = job.context, job.event
-    local player, kind = self.player, job.kind
+    local kind = job.kind
     local id, address, args, value = { event.one, event.two }, context.address, {}, nil
     local claim = self.claims and self.claims[address]
     local proof_check
@@ -642,8 +802,11 @@ function methods:prepare(job)
     elseif kind == "advanceMatch" then
         local response = payload(
             self,
-            player.event_handler.reveal_bisection(
-                player,
+            interact(
+                self,
+                tip,
+                response_budget(self, context),
+                "reveal_bisection",
                 cartesi.fromhex(job.root),
                 event.segmentStartPosition and eth.small(event.segmentStartPosition) or 0,
                 event.currentHeight and eth.small(event.currentHeight) or eth.small(context.descriptor.height),
@@ -663,8 +826,11 @@ function methods:prepare(job)
     elseif kind == "sealLeafMatch" or kind == "sealInnerMatchAndCreateInnerTournament" then
         local response = payload(
             self,
-            player.event_handler.seal_divergence(
-                player,
+            interact(
+                self,
+                tip,
+                response_budget(self, context),
+                "seal_divergence",
                 cartesi.fromhex(job.root),
                 event.segmentStartPosition and eth.small(event.segmentStartPosition) or 0,
                 cartesi.fromhex(event.leftNode or event.leftOfTwo)
@@ -685,7 +851,8 @@ function methods:prepare(job)
         local cycle = context.descriptor.baseCycle
             + (event.divergencePosition << eth.small(context.descriptor.log2Stride))
         local input, period, offset = coordinates(cycle, self.geometry)
-        local response = payload(self, player.event_handler.prove_state_transition(player, input, period, offset))
+        local budget = response_budget(self, context)
+        local response = payload(self, interact(self, tip, budget, "prove_state_transition", input, period, offset))
         if not response then
             return nil
         end
@@ -702,10 +869,16 @@ function methods:prepare(job)
         )
         obtained = obtained and cartesi.tohex(obtained)
         local expected = claim.root == event.one and event.finalStateOne or event.finalStateTwo
-        proof_check = { valid = obtained == expected, obtained = tostring(obtained or err), expected = expected }
+        proof_check = {
+            valid = obtained == expected,
+            obtained = obtained,
+            error = not obtained and tostring(err) or nil,
+            expected = expected,
+        }
         args = { id, claim.children[1], claim.children[2], proof }
     elseif kind == "winMatchByTimeout" then
-        local response = payload(self, player.event_handler.win_match_by_timeout(player, cartesi.fromhex(job.root)))
+        local budget = response_budget(self, context)
+        local response = payload(self, interact(self, tip, budget, "win_match_by_timeout", cartesi.fromhex(job.root)))
         if not response then
             return nil
         end
@@ -719,22 +892,24 @@ function methods:prepare(job)
         address, args = context.parent, { context.address }
     elseif kind == "acceptStagedTournamentResult" then
         address, args = self.consensus, { self.epoch }
+    elseif kind == "submitSentryClaim" then
+        local root_claim = self.root_claim
+        assert(root_claim and root_claim.root == job.root, "sentry claim without its root computation")
+        address, args = self.consensus, { self.epoch, root_claim.final_state }
     elseif kind == "stageTournamentResult" then
-        local response = payload(self, player.event_handler.prove_outputs_merkle_root(player))
+        local response = payload(self, interact(self, tip, self.budgets[0].response, "prove_outputs_merkle_root"))
         if not response then
             return nil
         end
         local proof, err = try_validity_proof(response, claim.final_state)
         if not proof then
             self.terminal = "Winning machine state cannot be staged: " .. tostring(err)
-            self:report_once(
-                job.key,
-                "staging_proof_failed",
-                "at epoch %s, tournament %s: %s",
-                tostring(self.epoch),
-                context.address,
-                self.terminal
-            )
+            self:report_once(job.key, {
+                kind = "staging_proof_failed",
+                detail = "the winning machine state cannot be staged: " .. tostring(err),
+                tournament = context.address,
+                error = tostring(err),
+            })
             return nil
         end
         address, args = self.consensus, { self.epoch, proof }
@@ -764,17 +939,17 @@ end
 -- Reports a transaction the player cannot publish, once each time the reason changes. Observing continues.
 function methods:report_blocked(result)
     if result.blocked and self.blocked ~= result.blocked then
+        local detail = string.format("nonce %d", result.nonce)
         if result.needed then
-            self.player:report_anomaly(
-                result.blocked,
-                "at nonce %d: needs %s wei, has %s wei",
-                result.nonce,
-                result.needed,
-                result.available
-            )
-        else
-            self.player:report_anomaly(result.blocked, "at nonce %d", result.nonce)
+            detail = string.format("%s: needs %s wei, has %s wei", detail, result.needed, result.available)
         end
+        self.reporter:report_anomaly({
+            kind = result.blocked,
+            detail = detail,
+            nonce = result.nonce,
+            needed = result.needed,
+            available = result.available,
+        })
     end
     self.blocked = result.blocked
 end
@@ -782,7 +957,7 @@ end
 -- A nil result means the observation or job changed: the scheduler must
 -- start over. Otherwise return the transaction outcome and next retry block.
 function methods:attempt(job, snapshot)
-    local transaction = self.prepared[job.key] or self:prepare(job)
+    local transaction = self.prepared[job.key] or self:prepare(job, snapshot.tip)
     self.prepared[job.key] = transaction
     if not transaction then
         return snapshot, { waiting = true }, snapshot.tip + 1
@@ -822,19 +997,25 @@ function methods:attempt(job, snapshot)
         end
         assert(not failure or failure.code == 3, "proof simulation RPC failure")
         if transaction.proof_check.valid ~= (failure == nil) then
-            self:report_once(
-                job.key,
-                "transition_verification_mismatch",
-                "at epoch %s, tournament %s, block %s: native accepted=%s, Solidity accepted=%s; "
-                    .. "expected %s, native result %s",
-                tostring(self.epoch),
-                job.context.address,
-                snapshot.hash,
-                tostring(transaction.proof_check.valid),
-                tostring(failure == nil),
-                transaction.proof_check.expected,
-                transaction.proof_check.obtained
-            )
+            local check = transaction.proof_check
+            self:report_once(job.key, {
+                kind = "transition_verification_mismatch",
+                detail = string.format(
+                    "block %s: native accepted=%s, Solidity accepted=%s; expected %s, native result %s",
+                    snapshot.hash,
+                    tostring(check.valid),
+                    tostring(failure == nil),
+                    check.expected,
+                    check.obtained or check.error
+                ),
+                tournament = job.context.address,
+                block_hash = snapshot.hash,
+                native_accepted = check.valid,
+                solidity_accepted = failure == nil,
+                expected_final_state_hash = check.expected,
+                obtained_final_state_hash = check.obtained,
+                error = check.error,
+            })
         end
         assert(
             transaction.proof_check.valid == (failure == nil),
@@ -907,12 +1088,15 @@ function methods:tick()
     end
     local jobs = self:jobs(snapshot)
     -- A settled epoch with no jobs left, including the signer's bond recoveries, is finished once its
-    -- settlement is irreversible and none of its transactions is pending. Another submitter's bond can remain.
-    if #jobs == 0 and settled_irreversibly(snapshot) then
-        local candidate = self.transactions:pending()
-        if not (candidate and candidate.context and candidate.context.epoch == tostring(self.epoch)) then
-            self.finished = true
-        end
+    -- settlement is irreversible and so is every nonce that holds one of its transactions. Otherwise a
+    -- reorganization could make one of them pending again, with no bridge left to answer for it. Another
+    -- submitter's bond can remain.
+    if
+        #jobs == 0
+        and settled_irreversibly(snapshot)
+        and not self.transactions:has_unfinal_candidate(tostring(self.epoch), snapshot.irreversible)
+    then
+        self.finished = true
     end
     table.sort(jobs, job_less)
     local due, preferred, obsolete = {}, nil, false
@@ -1011,22 +1195,54 @@ function methods:tick()
     return snapshot, false, next_block
 end
 
--- Reports an anomaly about a subject, such as a job or a match, once.
-function methods:report_once(subject, kind, fmt, ...)
-    local key = subject .. ":" .. kind
+-- Reports an anomaly about a subject, such as a job or a match, once per kind.
+function methods:report_once(subject, anomaly)
+    local key = subject .. ":" .. anomaly.kind
     if not self.reported[key] then
         self.reported[key] = true
-        self.player:report_anomaly(kind, fmt, ...)
+        self.reporter:report_anomaly(anomaly)
     end
 end
 
+-- The moves a validator makes for the honest commitment as soon as a match calls for them
+local MOVE_KINDS = {
+    advanceMatch = true,
+    sealLeafMatch = true,
+    sealInnerMatchAndCreateInnerTournament = true,
+    winLeafMatch = true,
+}
+
+-- The block from which a validator should make a join or a move, and the blocks Dave's clocks give it to land,
+-- or nil for a job that has no budget. A move is due from the match event that calls for it and has the response
+-- budget of its level. An inner join is due from the inner tournament's creation, and first builds the
+-- commitment, which has the commitment budget. The root join is due once the seal is final.
+local function get_job_budget(self, job, snapshot)
+    local level_budgets = self.budgets[eth.small(job.context.descriptor.level)]
+    if MOVE_KINDS[job.kind] then
+        return eth.small(job.event.log.blockNumber), level_budgets.response
+    elseif job.kind == "joinTournament" and job.context.parent then
+        return eth.small(job.event.log.blockNumber), level_budgets.commitment + level_budgets.response
+    elseif job.kind == "joinTournament" then
+        return snapshot.final_seal_block, get_root_claim_budget(self)
+    end
+end
+
+-- An anomaly of a kind about a job, with the job's tournament and action, and the given fields
+local function job_anomaly(job, kind, detail, fields)
+    fields.kind, fields.detail = kind, job.kind .. ": " .. detail
+    fields.tournament, fields.action = job.context.address, job.kind
+    return fields
+end
+
 -- A sentinel's pass. The jobs a validator would publish become expectations, since the honest commitment
--- must be defended and the epoch settled even when the sentinel signs nothing. A job with a window is
+-- must be defended and the epoch settled even when the sentinel signs nothing. A join or a move is reported
+-- as action_overdue once the observed head is past its budget since it became due. A job with a window is
 -- reported as deadline_near once the next block is within warning_blocks of its end, and as
--- missed_deadline once its window closed, while the events still call for it. A job without an end is
+-- missed_deadline once its window closed, while the events still call for it. A join leaves the jobs when its
+-- window closes, so update_claims reports that one. A job without an end is
 -- reported as stalled_action once it has been due for warning_blocks. Each job is reported once per kind.
--- Missing sentry claims are reported after warning_blocks observed blocks since staging, once per
--- staging log and sentry ID, while the epoch remains unsettled.
+-- Missing sentry claims are reported once the observed head is past the root claim's budget since the seal
+-- became final, once per sentry ID, while the epoch remains unsettled.
 -- The sentinel also returns the next block at which one of these could first apply, so a harness that
 -- mines ahead stops there. The epoch is finished once its settlement is irreversible under the retirement
 -- policy.
@@ -1046,41 +1262,83 @@ function methods:watch()
             next_block = math.min(next_block or block - 1, block - 1)
         end
     end
+    -- The tip at which the observed head reaches the given block. Confirmation tags have no fixed depth, so they
+    -- are revisited at the next tip.
+    local function wake_observed(block)
+        if snapshot.head < block then
+            local tip = type(self.observation_policy) == "number" and block + self.observation_policy
+                or snapshot.tip + 1
+            tip = math.max(tip, snapshot.tip + 1)
+            next_block = math.min(next_block or tip, tip)
+        end
+    end
     for _, job in ipairs(self:jobs(snapshot)) do
-        local where = job.kind .. " at " .. job.context.address
+        local due_block, budget = get_job_budget(self, job, snapshot)
+        if due_block then
+            -- The jobs are those of the observed head, so an action is overdue once the head is past its budget
+            -- without it
+            if snapshot.head >= due_block + budget then
+                self:report_once(
+                    job.key,
+                    job_anomaly(
+                        job,
+                        "action_overdue",
+                        string.format("due since block %d, past its budget of %d blocks", due_block, budget),
+                        { due_block = due_block, budget = budget }
+                    )
+                )
+            end
+            wake_observed(due_block + budget)
+        end
         if job.last ~= math.maxinteger then
             if inclusion >= job.last then
-                self:report_once(job.key, "missed_deadline", "%s: its window closed at block %d", where, job.last)
+                self:report_once(
+                    job.key,
+                    job_anomaly(
+                        job,
+                        "missed_deadline",
+                        string.format("its window closed at block %d", job.last),
+                        { deadline_block = job.last }
+                    )
+                )
             elseif inclusion >= job.first and inclusion + warning >= job.last then
-                self:report_once(job.key, "deadline_near", "%s: its window closes at block %d", where, job.last)
+                self:report_once(
+                    job.key,
+                    job_anomaly(
+                        job,
+                        "deadline_near",
+                        string.format("its window closes at block %d", job.last),
+                        { deadline_block = job.last }
+                    )
+                )
             end
             wake(job.first)
             wake(job.last - warning)
             wake(job.last)
         elseif inclusion >= job.first + warning then
-            self:report_once(job.key, "stalled_action", "%s: due since block %d", where, job.first)
+            self:report_once(
+                job.key,
+                job_anomaly(
+                    job,
+                    "stalled_action",
+                    string.format("due since block %d", job.first),
+                    { due_block = job.first }
+                )
+            )
         else
             wake(job.first + warning)
         end
     end
     for _, sentry in ipairs(snapshot.missing_sentry_claims or {}) do
-        self:report_once(
-            event_key(snapshot.staged) .. ":sentry:" .. sentry.id,
-            "sentry_claim_missing",
-            "at epoch %s: sentry %s (ID %d) has not submitted a claim",
-            tostring(self.epoch),
-            sentry.address,
-            sentry.id
-        )
+        self:report_once("sentry:" .. sentry.id, {
+            kind = "sentry_claim_missing",
+            detail = string.format("sentry %s (ID %d) has not submitted a claim", sentry.address, sentry.id),
+            sentry_address = sentry.address,
+            sentry_id = sentry.id,
+        })
     end
-    if snapshot.sentry_warning_block and snapshot.head < snapshot.sentry_warning_block then
-        -- Unlike job deadlines, this threshold is measured at the observed head.
-        -- Confirmation tags have no fixed depth, so revisit them at the next tip.
-        local tip = type(self.observation_policy) == "number"
-                and snapshot.sentry_warning_block + self.observation_policy
-            or snapshot.tip + 1
-        tip = math.max(tip, snapshot.tip + 1)
-        next_block = math.min(next_block or tip, tip)
+    if not snapshot.settled then
+        wake_observed(snapshot.sentry_overdue_block)
     end
     if settled_irreversibly(snapshot) then
         self.finished = true
@@ -1088,21 +1346,42 @@ function methods:watch()
     return snapshot, false, next_block
 end
 
--- Reads the claim geometry from the tournament factory. Level 0 is the mcycle claim, whose stride
--- is one period of uarch cycles, and level 1 the uarch claim, whose stride is one uarch cycle.
-function M.read_geometry(chain, abi, factory)
+-- The tournament parameters of the factory's two levels, with durations in blocks.
+local function read_levels(chain, abi, factory)
     local function view(name, arguments, types)
         return evmu.decode_abi(types, cartesi.fromhex(assert(chain:call(factory, abi:calldata(name, arguments)))))
     end
     local level_count = eth.small(view("tournamentLevelCount", {}, "(uint64)")[1])
-    assert(level_count == 2, "the factory does not have two tournament levels")
+    fatal_assert(errors.EXIT_SETUP_ERROR, level_count == 2, "the factory does not have two tournament levels")
     local levels = {}
     for level = 0, 1 do
         local parameters = view("tournamentParameters", { level }, "(uint64,uint64,uint64,uint64,uint64,uint64)")
-        levels[level] = { log2step = eth.small(parameters[2]), height = eth.small(parameters[3]) }
+        levels[level] = {
+            log2step = eth.small(parameters[2]),
+            height = eth.small(parameters[3]),
+            response_budget = eth.small(parameters[4]),
+            commitment_budget = eth.small(parameters[5]),
+        }
     end
+    return levels
+end
+
+-- The blocks Dave's clocks grant at each level to build a commitment and to compute a response.
+function M.read_budgets(chain, abi, factory)
+    local budgets = {}
+    for level, parameters in pairs(read_levels(chain, abi, factory)) do
+        budgets[level] = { commitment = parameters.commitment_budget, response = parameters.response_budget }
+    end
+    return budgets
+end
+
+-- Reads the claim geometry from the tournament factory. Level 0 is the mcycle claim, whose stride
+-- is one period of uarch cycles, and level 1 the uarch claim, whose stride is one uarch cycle.
+function M.read_geometry(chain, abi, factory)
+    local levels = read_levels(chain, abi, factory)
     local geometry = prt.new_geometry(levels[1].height - cartesi.ROLLUP_LOG2_MAX_UARCH_CYCLES_PER_MCYCLE)
-    assert(
+    fatal_assert(
+        errors.EXIT_SETUP_ERROR,
         levels[0].height == geometry.mcycle_height
             and levels[0].log2step == geometry.uarch_height
             and levels[1].height == geometry.uarch_height
@@ -1122,7 +1401,10 @@ local function new(args)
         consensus = args.consensus,
         transactions = args.transactions,
         player = args.player,
+        reporter = args.reporter,
         signer = args.signer,
+        -- Whether the signer submits sentry claims while it is a registered sentry
+        sentry = args.sentry,
         label = args.label,
         claims = {},
         reported = {},
@@ -1131,6 +1413,7 @@ local function new(args)
         epoch = args.epoch,
         initial_hash = args.initial_hash,
         geometry = args.geometry,
+        budgets = args.budgets,
         input_paths = args.input_paths,
         claim_staging_period = args.claim_staging_period,
         observation_policy = rpc_client.policy(args.observation_policy or 4),
@@ -1151,8 +1434,9 @@ end
 
 function M.new(args)
     assert(args.geometry, "missing factory geometry")
+    assert(args.budgets, "missing factory budgets")
     assert(args.transactions, "missing transaction journal")
-    assert(args.player and args.signer and args.label, "missing player, signer, or label")
+    assert(args.player and args.reporter and args.signer and args.label, "missing player, reporter, signer, or label")
     return new(args)
 end
 
@@ -1160,12 +1444,16 @@ end
 -- tick watches instead of publishing, reporting what a validator should have done but has not.
 function M.new_sentinel(args)
     assert(args.geometry, "missing factory geometry")
-    assert(args.player and args.label, "missing player or label")
+    assert(args.budgets, "missing factory budgets")
+    assert(args.player and args.reporter and args.label, "missing player, reporter, or label")
+    assert(args.seal_block, "missing seal block")
     local sentinel = new(args)
     sentinel.sentinel = true
     sentinel.tick = methods.watch
     sentinel.warning_blocks = args.warning_blocks or 10
     assert(math.type(sentinel.warning_blocks) == "integer" and sentinel.warning_blocks >= 0, "invalid warning blocks")
+    sentinel.backlog_blocks = args.backlog_blocks or 64
+    assert(math.type(sentinel.backlog_blocks) == "integer" and sentinel.backlog_blocks >= 0, "invalid backlog blocks")
     return sentinel
 end
 

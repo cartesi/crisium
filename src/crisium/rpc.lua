@@ -3,6 +3,9 @@ local json = require("dkjson")
 local socket = require("socket")
 local evmu = require("cartesi.evmu")
 local util = require("cartesi.util")
+local transport = require("crisium.transport")
+local errors = require("crisium.errors")
+local fatal_assert = errors.fatal_assert
 
 local M = {}
 local methods = {}
@@ -78,10 +81,9 @@ local function post(self, body)
         close_connection(self)
     end
     if not self.connection then
-        self.connection = assert(socket.connect(self.host, self.port))
-        self.connection:settimeout(self.timeout or nil)
+        self.connection = transport.connect(self.endpoint, self.timeout or nil)
     end
-    local status, data, closing = try_exchange(self.connection, self.host_header, self.path, body)
+    local status, data, closing = try_exchange(self.connection, self.host_header, self.endpoint.target, body)
     if not status or closing then
         close_connection(self)
     end
@@ -109,7 +111,8 @@ function M.policy(value)
     if type(value) == "string" and value:match("^%d+$") then
         value = tonumber(value)
     end
-    assert(
+    fatal_assert(
+        errors.EXIT_SETUP_ERROR,
         value == "safe" or value == "finalized" or (math.type(value) == "integer" and value >= 0),
         "observation policy must be a nonnegative block depth, safe, or finalized"
     )
@@ -165,20 +168,22 @@ function methods:publish(raw)
     return self:rpc("eth_sendRawTransaction", { raw })
 end
 
--- A chain at an http:// URL. Each request waits for its answer up to the timeout in seconds, 60 by
--- default, or as long as it takes when the timeout is false.
+-- A chain at an http:// or https:// URL. Each request waits for its answer up to the timeout in seconds,
+-- transport.DEFAULT_TIMEOUT by default, or as long as it takes when the timeout is false.
 function M.new(url, timeout)
     assert(type(url) == "string")
-    local host, port, path = url:match("^http://([^:/]+):?(%d*)(/?.*)$")
-    assert(host, "unsupported RPC URL: " .. url)
-    port = tonumber(port) or 80
+    local endpoint = transport.parse_url(url, "http")
+    -- The URL may carry an API key, so the error leaves it out.
+    fatal_assert(
+        errors.EXIT_SETUP_ERROR,
+        endpoint,
+        "unsupported RPC URL: crisium needs http://host[:port][/path] or https://"
+    )
     return setmetatable({
         url = url,
-        host = host,
-        port = port,
-        host_header = host .. ":" .. port,
-        path = path ~= "" and path or "/",
-        timeout = timeout == nil and 60 or timeout,
+        endpoint = endpoint,
+        host_header = endpoint.host .. ":" .. endpoint.port,
+        timeout = timeout == nil and transport.DEFAULT_TIMEOUT or timeout,
     }, { __index = methods })
 end
 

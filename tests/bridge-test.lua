@@ -5,7 +5,11 @@ local command = require("crisium.command")
 local rpc_client = require("crisium.rpc")
 local bridge = require("crisium.bridge")
 local prt = require("crisium.player")
+local errors = require("crisium.errors")
+local catch_fatal = require("catch-fatal")
 local geometry = prt.new_geometry(10)
+-- Budgets long enough that no test interaction falls behind, unless the test means it to.
+local budgets = { [0] = { commitment = 1000, response = 100 }, [1] = { commitment = 1000, response = 100 } }
 local hash = "0x" .. string.rep("ab", 32)
 
 -- A coordinate splits into input, period and offset, and one past the epoch's range is rejected.
@@ -46,7 +50,16 @@ do
         [0] = { log2step = geometry.uarch_height, height = geometry.mcycle_height },
         { log2step = 1, height = geometry.uarch_height },
     })
-    assert(not pcall(bridge.read_geometry, chain, abi, "factory"), "a uarch level with a stride was accepted")
+    assert(
+        catch_fatal(bridge.read_geometry, chain, abi, "factory") == errors.EXIT_SETUP_ERROR,
+        "a uarch level with a stride was accepted"
+    )
+end
+-- An mcycle bundle holds periods of a single input, so a period too long for one bundle per input is refused.
+do
+    local log2_period = cartesi.ROLLUP_LOG2_MAX_MCYCLES_PER_ADVANCE_STATE - prt.LOG2_BUNDLE_MCYCLE_COUNT
+    assert(prt.new_geometry(log2_period).periods_per_input == 1 << prt.LOG2_BUNDLE_MCYCLE_COUNT)
+    assert(not pcall(prt.new_geometry, log2_period + 1), "a period longer than an input's bundle was accepted")
 end
 
 -- The log history fetches only the blocks it has not seen. After a reorg it drops the logs past
@@ -55,7 +68,13 @@ do
     local log_history = require("crisium.log-history")
     local canonical, stream, fetches = {}, {}, {}
     local function add(number, block_hash)
-        stream[#stream + 1] = { blockNumber = string.format("0x%x", number), blockHash = block_hash, logIndex = "0x0" }
+        stream[#stream + 1] = {
+            address = "a",
+            blockNumber = string.format("0x%x", number),
+            blockHash = block_hash,
+            logIndex = "0x0",
+            removed = false,
+        }
         canonical[number] = block_hash
     end
     local chain = {
@@ -91,10 +110,67 @@ do
     assert(#logs == 2 and logs[1].blockHash == "a1" and logs[2].blockHash == "r8", "the reorg kept a replaced log")
     assert(table.concat(fetches, ",") == "0-5,6-9,2-9", "the history fetched blocks it had already seen")
     -- A leading zero would break the ordering of positions as strings.
-    stream[#stream + 1] = { blockNumber = "0x0a", blockHash = "a10", logIndex = "0x0" }
+    stream[#stream + 1] = { address = "a", blockNumber = "0x0a", blockHash = "a10", logIndex = "0x0", removed = false }
     canonical[10] = "a10"
     history:observe(10, "a10")
     assert(not pcall(history.get_logs, history, "a"), "a non-canonical log position was accepted")
+end
+
+-- The history checks each log once, as it arrives. A log the node marks removed in an incremental fetch
+-- makes the history forget everything, so the next observation fetches every block again. A log of
+-- another address or past the observation head is rejected.
+do
+    local log_history = require("crisium.log-history")
+    local stream, fetches = {}, {}
+    local function add(number, fields)
+        local item = { address = "a", blockNumber = string.format("0x%x", number), blockHash = "b" .. number }
+        item.logIndex, item.removed = "0x0", false
+        for name, value in pairs(fields or {}) do
+            item[name] = value
+        end
+        stream[#stream + 1] = item
+    end
+    local chain = {
+        -- Every block stays canonical, so only removed logs make the history start over
+        is_canonical = function()
+            return true
+        end,
+        logs = function(_, _, last_block, first_block)
+            fetches[#fetches + 1] = first_block .. "-" .. last_block
+            local result = {}
+            for _, item in ipairs(stream) do
+                local number = tonumber(item.blockNumber)
+                if number >= first_block and number <= last_block then
+                    result[#result + 1] = item
+                end
+            end
+            return result
+        end,
+    }
+    local history = log_history.new(chain)
+    add(1)
+    history:observe(5, "h5")
+    assert(#history:get_logs("a") == 1)
+    add(7, { removed = true })
+    history:observe(9, "h9")
+    assert(history:get_logs("a") == nil, "a log removed in an incremental fetch was accepted")
+    assert(history.head == nil and next(history.logs) == nil, "the history kept logs after a removed log")
+    stream[2].removed = false
+    history:observe(9, "h9")
+    assert(#history:get_logs("a") == 2, "the history did not fetch again after a removed log")
+    assert(table.concat(fetches, ",") == "0-5,6-9,0-9", "the history did not start over after a removed log")
+    add(11, { address = "b" })
+    history:observe(12, "h12")
+    assert(not pcall(history.get_logs, history, "a"), "a log of another address was accepted")
+    -- A misbehaving node can return a log outside the requested blocks
+    history:reset()
+    stream[3] = nil
+    add(20)
+    history:observe(12, "h12")
+    chain.logs = function()
+        return { stream[3] }
+    end
+    assert(not pcall(history.get_logs, history, "a"), "a log past the observation head was accepted")
 end
 
 -- Given the head's parent hash, the history keeps its logs without reading the chain when the
@@ -104,7 +180,13 @@ do
     local log_history = require("crisium.log-history")
     local canonical, stream, checks = {}, {}, 0
     local function add(number, block_hash)
-        stream[#stream + 1] = { blockNumber = string.format("0x%x", number), blockHash = block_hash, logIndex = "0x0" }
+        stream[#stream + 1] = {
+            address = "a",
+            blockNumber = string.format("0x%x", number),
+            blockHash = block_hash,
+            logIndex = "0x0",
+            removed = false,
+        }
         canonical[number] = block_hash
     end
     local chain = {
@@ -161,7 +243,15 @@ do
             fetches[#fetches + 1] = first_block .. "-" .. last_block
             assert(last_block - first_block < limit, "range too large")
             assert(not broken or broken < first_block or broken > last_block, "block unavailable")
-            return { { blockNumber = string.format("0x%x", last_block), blockHash = "b", logIndex = "0x0" } }
+            return {
+                {
+                    address = "a",
+                    blockNumber = string.format("0x%x", last_block),
+                    blockHash = "b",
+                    logIndex = "0x0",
+                    removed = false,
+                },
+            }
         end,
     }
     local history = log_history.new(chain)
@@ -312,20 +402,34 @@ assert(not pcall(command.run, { "sh", "-c", "exit 23" }))
 -- initialization, so these checks need neither a running chain nor player files.
 do
     local path = assert(package.searchpath("crisium", package.path))
-    local function fails(arguments, message, dave_path)
+    -- crisium fails with the message, given the arguments and the environment variables, which replace those
+    -- of the process that they name. With an exit code, the failure is a fatal error that exits with it, and
+    -- without one an error that exits 1.
+    local function fails(arguments, message, code, variables)
         local environment = setmetatable({ arg = arguments }, { __index = _G })
-        if dave_path then
+        if variables then
             environment.os = setmetatable({
                 getenv = function(name)
-                    if name == "CRISIUM_DAVE_PATH" then
-                        return dave_path
+                    if variables[name] ~= nil then
+                        return variables[name]
                     end
                     return os.getenv(name)
                 end,
             }, { __index = os })
         end
-        local ok, err = pcall(assert(loadfile(path, "t", environment)))
-        assert(not ok and tostring(err):find(message, 1, true), tostring(err))
+        local chunk = assert(loadfile(path, "t", environment))
+        local text
+        if code then
+            local exit_code
+            exit_code, text = catch_fatal(chunk)
+            assert(exit_code == code, "exit code " .. exit_code .. " instead of " .. code .. ": " .. text)
+        else
+            local ok, err = pcall(chunk)
+            assert(not ok, "crisium did not fail")
+            text = tostring(err)
+        end
+        assert(text:find(message, 1, true), text)
+        return text
     end
     -- --version-json reports the version make writes, and --help describes every option crisium accepts.
     local version = require("crisium.version")
@@ -342,24 +446,31 @@ do
         described = described + 1
     end
     assert(described >= 28, "the options were not found in crisium.lua")
-    fails({ "--anomaly-hanlder=alerts" }, "unrecognized option --anomaly-hanlder=alerts")
-    fails({ "--keep-epoch=2" }, "unrecognized option --keep-epoch=2")
-    fails({ "--anomaly-handler-extra=alerts" }, "unrecognized option --anomaly-handler-extra=alerts")
-    fails({ "--anomaly-handler=" }, "missing value for option --anomaly-handler")
-    fails({ "--anomaly-handler" }, "unrecognized option --anomaly-handler")
-    fails({ "--rpc=" }, "missing value for option --rpc")
-    fails({ "positional" }, "unrecognized option positional")
-    fails({ "--warning-blocks=-1" }, "invalid number of warning blocks")
-    fails({ "--keep-epochs=1.5" }, "invalid number of kept epochs")
-    fails({ "--first-epoch=bad" }, "invalid first epoch")
-    fails({ "--bump-blocks=bad" }, "invalid fee bump interval")
-    fails({ "--bump-percent=bad" }, "invalid fee bump percent")
-    fails({ "--poll-interval=bad" }, "invalid poll interval")
-    fails({ "--input-policy=latest" }, "observation policy must be")
-    fails({ "--dispute-policy=-1" }, "observation policy must be")
-    fails({ "--mode=other" }, "invalid mode: other")
-    fails({ "--player=crisium.adversary.vandal" }, "a sentinel computes only honest claims")
-    fails({ "--player=" }, "missing value for option --player")
+    local EXIT_SETUP_ERROR = errors.EXIT_SETUP_ERROR
+    fails({ "--anomaly-hanlder=alerts" }, "unrecognized option --anomaly-hanlder=alerts", EXIT_SETUP_ERROR)
+    fails({ "--keep-epoch=2" }, "unrecognized option --keep-epoch=2", EXIT_SETUP_ERROR)
+    fails({ "--anomaly-handler-extra=alerts" }, "unrecognized option --anomaly-handler-extra=alerts", EXIT_SETUP_ERROR)
+    fails({ "--anomaly-handler=" }, "missing value for option --anomaly-handler", EXIT_SETUP_ERROR)
+    fails({ "--anomaly-handler" }, "unrecognized option --anomaly-handler", EXIT_SETUP_ERROR)
+    fails({ "--output-handler=" }, "missing value for option --output-handler", EXIT_SETUP_ERROR)
+    fails({ "--rpc=" }, "missing value for option --rpc", EXIT_SETUP_ERROR)
+    fails({ "positional" }, "unrecognized option positional", EXIT_SETUP_ERROR)
+    fails({ "--warning-blocks=-1" }, "invalid number of warning blocks", EXIT_SETUP_ERROR)
+    fails({ "--backlog-blocks=-1" }, "invalid number of backlog blocks", EXIT_SETUP_ERROR)
+    fails({ "--machine-cache-capacity=0" }, "invalid machine cache capacity", EXIT_SETUP_ERROR)
+    fails({ "--keep-epochs=1.5" }, "invalid number of kept epochs", EXIT_SETUP_ERROR)
+    fails({ "--first-epoch=bad" }, "invalid first epoch", EXIT_SETUP_ERROR)
+    fails({ "--bump-blocks=bad" }, "invalid fee bump interval", EXIT_SETUP_ERROR)
+    fails({ "--bump-percent=bad" }, "invalid fee bump percent", EXIT_SETUP_ERROR)
+    fails({ "--poll-interval=bad" }, "invalid poll interval", EXIT_SETUP_ERROR)
+    fails({ "--input-policy=latest" }, "observation policy must be", EXIT_SETUP_ERROR)
+    fails({ "--dispute-policy=-1" }, "observation policy must be", EXIT_SETUP_ERROR)
+    fails({ "--mode=other" }, "invalid mode: other", EXIT_SETUP_ERROR)
+    fails({ "--player=crisium.adversary.vandal" }, "a sentinel computes only honest claims", EXIT_SETUP_ERROR)
+    fails({ "--sentry" }, "a sentinel signs no sentry claim", EXIT_SETUP_ERROR)
+    fails({ "--player=" }, "missing value for option --player", EXIT_SETUP_ERROR)
+    fails({ "--health-check-address=10000" }, "invalid health check address", EXIT_SETUP_ERROR)
+    fails({ "--health-check-address=localhost:" }, "invalid health check address", EXIT_SETUP_ERROR)
     -- All supported options pass dispatch, including values with '=' and fees outside Lua's range.
     -- No handler module or signer is loaded until the required options have been checked.
     fails({
@@ -367,10 +478,14 @@ do
         "--state=state",
         "--checkpoints=checkpoints",
         "--template=template",
+        "--outputs-frontier=frontier.json",
         "--dave=dave",
         "--mode=validator",
         "--keystore=key",
         "--password-file=password",
+        "--mnemonic=mnemonic",
+        "--mnemonic-index=1",
+        "--aws",
         "--player=missing-player:1:2:3:42",
         "--label=label=one",
         "--first-epoch=0",
@@ -378,7 +493,8 @@ do
         "--cleanup=no",
         "--input-policy=finalized",
         "--dispute-policy=4",
-        "--status-file=status",
+        "--health-check-address=[::1]:10000",
+        "--status-socket=status",
         "--ws=ws://localhost",
         "--poll-interval=0.25",
         "--bump-blocks=3",
@@ -387,18 +503,44 @@ do
         "--min-priority-fee=1000000000000000000",
         "--max-priority-fee=10000000000000000000",
         "--warning-blocks=0",
+        "--backlog-blocks=0",
+        "--machine-cache-capacity=8",
         "--anomaly-handler=missing-handler",
-    }, "missing --rpc")
-    fails({ "--rpc=http://localhost?key=value", "--mode=validator" }, "missing --application")
-    fails({ "--rpc=rpc", "--application=app", "--state=state", "--checkpoints=checkpoints" }, "missing --dave")
+        "--output-handler=missing-handler",
+    }, "missing --rpc", EXIT_SETUP_ERROR)
+    fails({ "--rpc=http://localhost?key=value", "--mode=validator" }, "missing --application", EXIT_SETUP_ERROR)
+    fails(
+        { "--rpc=rpc", "--application=app", "--state=state", "--checkpoints=checkpoints" },
+        "missing --dave",
+        EXIT_SETUP_ERROR
+    )
     -- Without --dave, crisium reads the ABIs from CRISIUM_DAVE_PATH, and --dave overrides it.
     local sentinel = { "--rpc=http://localhost", "--application=app", "--state=state", "--checkpoints=checkpoints" }
-    fails(sentinel, "installed/cartesi-rollups/contracts/out/Application.sol/Application.json", "installed")
+    local installed = { CRISIUM_DAVE_PATH = "installed" }
+    fails(sentinel, "installed/cartesi-rollups/contracts/out/Application.sol/Application.json", nil, installed)
     fails(
         { "--dave=given", table.unpack(sentinel) },
         "given/cartesi-rollups/contracts/out/Application.sol/Application.json",
-        "installed"
+        nil,
+        installed
     )
+    -- Without --rpc, crisium reads the endpoint from CRISIUM_RPC, and --rpc overrides it. No chain listens, so
+    -- reaching the first RPC call shows which endpoint crisium chose. An unsupported URL is refused without
+    -- repeating it, since it may carry an API key.
+    local dave = "--dave=" .. (os.getenv("PRT_DAVE_DIR") or "/opt/dave")
+    local storage = { "--application=app", "--state=state", "--checkpoints=checkpoints", dave }
+    local unreachable = "http://127.0.0.1:1"
+    fails(storage, "connection refused", nil, { CRISIUM_RPC = unreachable })
+    local secret = "secret://node/api-key"
+    fails({ "--rpc=" .. unreachable, table.unpack(storage) }, "connection refused", nil, { CRISIUM_RPC = secret })
+    local refusal = fails(storage, "unsupported RPC URL", EXIT_SETUP_ERROR, { CRISIUM_RPC = secret })
+    assert(not refusal:find("api-key", 1, true), "the refusal repeats the URL")
+    local websocket_code, websocket_refusal = catch_fatal(require("crisium.websocket").connect, secret)
+    assert(
+        websocket_code == EXIT_SETUP_ERROR and websocket_refusal:find("unsupported WebSocket URL", 1, true),
+        websocket_refusal
+    )
+    assert(not websocket_refusal:find("api-key", 1, true), "the WebSocket refusal repeats the URL")
     -- A validator loads its player module once the required options are present, before it initializes.
     local function validator_with(player)
         return {
@@ -413,18 +555,116 @@ do
             "--player=" .. player,
         }
     end
-    fails(validator_with("missing-player:1"), "module 'missing-player' not found")
-    fails(validator_with("crisium.ethereum"), "the player module must return a function")
+    fails(validator_with("missing-player:1"), "module 'missing-player' not found", EXIT_SETUP_ERROR)
+    fails(validator_with("crisium.ethereum"), "the player module must return a function", EXIT_SETUP_ERROR)
+    -- A validator signs with exactly one account, and each account's options come together.
+    local function validator_signing_with(...)
+        local arguments = { "--rpc=rpc", "--application=app", "--state=state", "--checkpoints=checkpoints" }
+        table.move({ "--dave=dave", "--mode=validator", ... }, 1, select("#", ...) + 2, #arguments + 1, arguments)
+        return arguments
+    end
+    local one = "a validator signs with exactly one of --keystore, --mnemonic and --aws"
+    fails(validator_signing_with(), one, EXIT_SETUP_ERROR)
+    fails(validator_signing_with("--keystore=key", "--password-file=password", "--aws"), one, EXIT_SETUP_ERROR)
+    fails(validator_signing_with("--mnemonic=mnemonic", "--aws"), one, EXIT_SETUP_ERROR)
+    fails(validator_signing_with("--keystore=key"), "missing --password-file", EXIT_SETUP_ERROR)
+    fails(
+        validator_signing_with("--mnemonic=mnemonic", "--password-file=password"),
+        "--password-file needs --keystore",
+        EXIT_SETUP_ERROR
+    )
+    fails(validator_signing_with("--aws", "--mnemonic-index=1"), "--mnemonic-index needs --mnemonic", EXIT_SETUP_ERROR)
+    fails(validator_signing_with("--mnemonic-index=-1"), "invalid mnemonic index", EXIT_SETUP_ERROR)
+end
+
+-- A transaction journal of another signer or chain stops crisium as a setup error, and one that is corrupt or of
+-- another version as a state error. Relaunching cannot fix either.
+do
+    local transactions = require("crisium.transactions")
+    local json = require("dkjson")
+    local chain = {
+        rpc = function(_, method)
+            if method == "eth_chainId" then
+                return "0x1"
+            end
+            return { hash = "0xgenesis" }
+        end,
+    }
+    local signer = { address = "0xalice" }
+    local path = os.tmpname()
+    local function opens(text)
+        local file = assert(io.open(path, "w"))
+        file:write(text)
+        file:close()
+        return catch_fatal(transactions.new, { chain = chain, path = path, signer = signer })
+    end
+    local journal = { version = 2, chain_id = "0x1", genesis = "0xgenesis", address = "0xalice", records = {} }
+    local function with(field, value)
+        local changed = setmetatable({ [field] = value }, { __index = journal })
+        return json.encode({
+            version = changed.version,
+            chain_id = changed.chain_id,
+            genesis = changed.genesis,
+            address = changed.address,
+            records = changed.records,
+        })
+    end
+    for _, case in ipairs({
+        { with("address", "0xbob"), errors.EXIT_SETUP_ERROR, "transaction journal belongs to another signer" },
+        { with("chain_id", "0x2"), errors.EXIT_SETUP_ERROR, "transaction journal chain mismatch" },
+        { with("version", 1), errors.EXIT_STATE_ERROR, "unsupported transaction journal version" },
+        { "{", errors.EXIT_STATE_ERROR, "invalid transaction journal" },
+        { with("records", { { candidates = {} } }), errors.EXIT_STATE_ERROR, "invalid journal" },
+    }) do
+        local code, message = opens(case[1])
+        assert(code == case[2] and message:find(case[3], 1, true), message)
+    end
+    os.remove(path)
+end
+
+-- crisium-avert.sh relaunches a player that exits 1, and stops with the code of each fatal error, which a
+-- relaunch would repeat.
+do
+    local avert = assert(package.searchpath("crisium", package.path)):gsub("crisium%.lua$", "crisium-avert.sh")
+    local directory = os.tmpname()
+    os.remove(directory)
+    command.run({ "mkdir", directory })
+    for _, code in ipairs({ errors.EXIT_SETUP_ERROR, errors.EXIT_STATE_ERROR, errors.EXIT_CHAIN_ERROR }) do
+        -- The player exits 1 on its first run and with the fatal code on its second.
+        local player = ("if [ -e %s/ran ]; then exit %d; fi; touch %s/ran; exit 1"):format(directory, code, directory)
+        -- The shell reports the supervisor's exit status, which os.execute does not report in every environment.
+        local status = command.run({
+            "sh",
+            "-c",
+            'bash "$1" "$2/pid" sh -c "$3" 2> "$2/log"; echo $?',
+            "--",
+            avert,
+            directory,
+            player,
+        })
+        local log = assert(io.open(directory .. "/log")):read("a")
+        assert(status == code .. "\n", "the supervisor did not stop with the fatal code: " .. log)
+        assert(log:find("status 1. Relaunching", 1, true), "the supervisor did not relaunch after status 1: " .. log)
+        assert(
+            log:find("status " .. code .. ", which a relaunch cannot fix", 1, true),
+            "the supervisor did not explain: " .. log
+        )
+        os.remove(directory .. "/ran")
+    end
+    command.run({ "rm", "-r", directory })
 end
 
 -- Scheduling uses emitted half-open block windows, including equality and
 -- asymmetric leaf expiry. These expected verbs do not use contract clock math.
-local one = { label = "one", player = {}, signer = { address = "alice" }, claims = { root = { root = "one" } } }
-local two = { label = "two", player = {}, signer = { address = "bob" }, claims = { root = { root = "two" } } }
+local one =
+    { label = "one", player = {}, reporter = {}, signer = { address = "alice" }, claims = { root = { root = "one" } } }
+local two =
+    { label = "two", player = {}, reporter = {}, signer = { address = "bob" }, claims = { root = { root = "two" } } }
 -- Each player has its own bridge, and each bridge also derives the cleanup jobs.
 local function new_scheduler(fixture, cleanup)
     local scheduler = bridge.new({
         geometry = geometry,
+        budgets = budgets,
         transactions = {},
         chain = {},
         abi = {},
@@ -432,6 +672,7 @@ local function new_scheduler(fixture, cleanup)
         factory = "factory",
         consensus = "consensus",
         player = fixture.player,
+        reporter = fixture.reporter,
         signer = fixture.signer,
         label = fixture.label,
         cleanup = cleanup,
@@ -521,6 +762,7 @@ do
                     blockNumber = string.format("0x%x", last_block),
                     blockHash = "b",
                     logIndex = "0x0",
+                    removed = false,
                 }
             end
             return result
@@ -579,6 +821,7 @@ local seal = log(
 local canonical = "head"
 local reader = bridge.new({
     geometry = geometry,
+    budgets = budgets,
     transactions = {},
     chain = {
         head = function()
@@ -611,6 +854,7 @@ local reader = bridge.new({
     epoch = evmu.bint(0),
     initial_hash = hash,
     player = one.player,
+    reporter = one.reporter,
     signer = one.signer,
     label = one.label,
 })
@@ -699,6 +943,7 @@ do
     local requested = {}
     local args = {
         geometry = geometry,
+        budgets = budgets,
         transactions = {},
         chain = {
             -- The observation head is block 8, and the retirement policy's head is block 5
@@ -736,6 +981,7 @@ do
         epoch = evmu.bint(0),
         initial_hash = hash,
         player = one.player,
+        reporter = one.reporter,
         signer = one.signer,
         label = one.label,
         retirement_policy = 3,
@@ -767,12 +1013,36 @@ snapshot.staged = { log = { blockHash = "staging", blockNumber = "0x14", logInde
 snapshot.staged_result_matches = true
 assert(ready_at(29) == "")
 assert(ready_at(30) == "acceptStagedTournamentResult:one,acceptStagedTournamentResult:two")
+-- Once every sentry agrees with the staged result, acceptance is due at the staging block
+snapshot.sentries_agree = true
+assert(ready_at(19) == "")
+assert(ready_at(20) == "acceptStagedTournamentResult:one,acceptStagedTournamentResult:two")
+snapshot.sentries_agree = nil
 snapshot.settled = {}
 assert(ready_at(30) == "")
 
 -- InputBox and consensus logs share an ordered stream. Inputs delivered after
 -- the seal cannot enter this player's epoch, and replay cannot deliver twice.
 local epoch = require("crisium.epoch")
+-- A reporter of epoch 7 that keeps the anomalies it receives in reports
+local function new_reporter(reports)
+    return epoch.new_reporter({
+        label = "test",
+        epoch = 7,
+        input_begin = 0,
+        anomaly_handler = function(anomaly)
+            reports[#reports + 1] = anomaly
+        end,
+    })
+end
+-- The kind and message of each anomaly from the first on, as the default handler prints them after the label
+local function get_report_lines(reports, first)
+    local lines = {}
+    for i = first, #reports do
+        lines[#lines + 1] = reports[i].kind .. " " .. reports[i].message
+    end
+    return lines
+end
 local fs = require("cartesi.filesystem")
 -- Each listener writes its inputs to a directory of its own under input_root, removed at the end.
 local input_root = fs.create_temporary_directory(os.getenv("TMPDIR") or "/tmp", "crisium-bridge-test-")
@@ -832,6 +1102,7 @@ local function accumulating(policy, first_input_block, input_directory)
     end
     local session = epoch.new({
         geometry = geometry,
+        budgets = budgets,
         transactions = {},
         chain = source,
         input_policy = policy or 0,
@@ -852,6 +1123,7 @@ local function accumulating(policy, first_input_block, input_directory)
         initial_hash = hash,
         previous_outputs_merkle_root = hash,
         player = player,
+        reporter = epoch.new_reporter({ label = "fixture", epoch = 2, input_begin = 3 }),
         signer = {},
         label = "fixture",
         first_input_block = first_input_block,
@@ -871,7 +1143,7 @@ local function accumulating(policy, first_input_block, input_directory)
             blockHash = "block" .. block,
             logIndex = string.format("0x%x", position),
             removed = false,
-            topics = { observed.name, observed.appContract },
+            topics = { observed.name, observed.appContract, observed.index },
             event = observed,
         }
         observed.log = item
@@ -915,6 +1187,198 @@ do
     end
     assert(not pcall(session.poll, session), "changed stable seal was accepted")
 end
+-- An epoch's listener starts at the previous seal's block, or at the consensus deployment for epoch 0, unless
+-- inputs of the epoch can come before it. It then starts at the block of the epoch's first input, found by its
+-- index between the InputBox deployment and that block.
+do
+    local session, _, append, input_event = accumulating()
+    local chain, abi = session.chain, session.abi
+    local function get_first_input_block(input_box_block, first_block, previous_seal)
+        return epoch.get_first_input_block(chain, abi, "inputbox", "app", input_box_block, first_block, previous_seal)
+    end
+    local limit = 1 << 24
+    -- Inputs 0 and 1 are in blocks 1 and 4, and inputs limit and limit + 1 in blocks 5 and 6
+    for _, index in ipairs({ 0, 1, limit, limit + 1 }) do
+        append("inputbox", 0, input_event(index))
+        chain.polled = true
+    end
+    assert(get_first_input_block(1, 4) == 1, "epoch 0 missed an input added before the consensus")
+    assert(get_first_input_block(2, 4) == 4, "epoch 0 did not start at the consensus deployment")
+    local full_seal = { inputIndexLowerBound = 0, inputIndexUpperBound = limit, log = { blockNumber = "0x6" } }
+    assert(get_first_input_block(1, 4, full_seal) == 5, "an epoch after a full seal missed an input before it")
+    local logs = chain.logs
+    function chain.logs()
+        error("the logs were fetched after a seal below the limit", 0)
+    end
+    local partial_seal = { inputIndexLowerBound = 1, inputIndexUpperBound = limit, log = { blockNumber = "0x6" } }
+    assert(get_first_input_block(1, 4, partial_seal) == 6, "an epoch after a seal below the limit did not start at it")
+    chain.logs = logs
+end
+-- A numeric input policy moves the head back when the tip moves back. Inputs already applied past the head
+-- are checked again once the head reaches them, while one missing at or below the head is a changed history.
+do
+    local session, calls, append, input_event = accumulating(1)
+    append("inputbox", 0, input_event(3))
+    session:poll()
+    local later = append("inputbox", 0, input_event(4))
+    session.chain.tip = 5
+    session:poll()
+    assert(#calls == 2, "the second input was not delivered")
+    session.chain.tip = 4
+    assert(not session:poll() and #calls == 2, "a head behind an applied input changed the epoch")
+    session.chain.tip = 5
+    assert(not session:poll() and #calls == 2, "an input was delivered again")
+    local logs = session.chain.logs
+    function session.chain.logs(...)
+        local result = {}
+        for _, item in ipairs(logs(...)) do
+            if item ~= later then
+                result[#result + 1] = item
+            end
+        end
+        return result
+    end
+    session.history:reset()
+    assert(not pcall(session.poll, session), "an applied input missing below the head was accepted")
+end
+-- The backlog counts the blocks since the listener delivered the oldest pending input, not since its log, and
+-- reaching --backlog-blocks (64 by default) is reported once each time it starts.
+do
+    local session, calls, append, input_event = accumulating()
+    local player, ran, reports = session.player, 0, {}
+    function player.get_pending_input_count()
+        return #calls - ran
+    end
+    function session.reporter.anomaly_handler(anomaly)
+        reports[#reports + 1] = anomaly
+    end
+    append("inputbox", 0, input_event(3))
+    session.chain.tip = 50
+    session:poll()
+    session:check_backlog(113)
+    assert(#reports == 0, "an input delivered 63 blocks ago was reported")
+    ran = 1
+    session:check_backlog(200)
+    assert(#reports == 0, "a backlog was reported with no input pending")
+    append("inputbox", 0, input_event(4))
+    session:poll()
+    append("inputbox", 0, input_event(5))
+    session:poll()
+    session:check_backlog(114)
+    assert(#reports == 0, "the backlog was measured from a newer input")
+    session:check_backlog(115)
+    session:check_backlog(116)
+    -- The reporter turns the offset of the oldest pending input into its index in the application
+    local report = reports[1]
+    assert(
+        #reports == 1
+            and report.kind == "falling_behind_inputs"
+            and report.label == "fixture"
+            and report.epoch_number == 2
+            and report.input_index == 4
+            and report.epoch_input_offset == nil
+            and report.pending_input_count == 2
+            and report.waited_blocks == 64
+            and report.message == "at epoch 2, input 4: 2 inputs pending, the oldest delivered 64 blocks ago",
+        "the backlog was not reported once"
+    )
+    ran = 2
+    session:check_backlog(116)
+    assert(#reports == 1, "a backlog was reported again before the player caught up")
+    ran = 3
+    session:check_backlog(117)
+    append("inputbox", 0, input_event(6))
+    session:poll()
+    session:check_backlog(117)
+    assert(
+        #reports == 2
+            and reports[2].message == "at epoch 2, input 6: 1 inputs pending, the oldest delivered 64 blocks ago",
+        "a new backlog was not reported"
+    )
+end
+-- Without a handler, the reporter prints each anomaly as its label, kind and message. A handler that raises an
+-- error does not stop the layer that reported, and the reporter prints the anomaly with the handler's error.
+for _, failing in ipairs({ false, true }) do
+    local received = {}
+    local reporter = epoch.new_reporter({
+        label = "fixture",
+        epoch = 2,
+        input_begin = 3,
+        anomaly_handler = failing and function(anomaly)
+            received[#received + 1] = anomaly
+            error("injected handler failure", 0)
+        end or nil,
+    })
+    local stderr, printed = io.stderr, {}
+    io.stderr = { -- luacheck: ignore 122
+        write = function(_, text)
+            printed[#printed + 1] = text
+        end,
+    }
+    local reported = pcall(reporter.report_anomaly, reporter, {
+        kind = "execution_stopped",
+        detail = "the machine stopped: machine halted",
+        epoch_input_offset = 1,
+        cause = "machine halted",
+    })
+    io.stderr = stderr -- luacheck: ignore 122
+    assert(reported, "a failing handler stopped the reporting layer")
+    local line = "fixture: execution_stopped at epoch 2, input 4: the machine stopped: machine halted"
+    if failing then
+        assert(#received == 1 and received[1].message == "at epoch 2, input 4: the machine stopped: machine halted")
+        assert(table.concat(printed) == line .. " (anomaly handler failed: injected handler failure)\n")
+    else
+        assert(table.concat(printed) == line .. "\n", "an anomaly without a handler was not printed")
+    end
+end
+-- The reporter passes each output to the output handler with the input's index in the application and the data
+-- in hex. Without a handler it does nothing, and a handler's error is printed without stopping the player.
+for _, case in ipairs({ "none", "handled", "failing" }) do
+    local received = {}
+    local reporter = epoch.new_reporter({
+        label = "fixture",
+        epoch = 2,
+        input_begin = 3,
+        output_handler = case ~= "none" and function(output)
+            received[#received + 1] = output
+            if case == "failing" then
+                error("injected handler failure", 0)
+            end
+        end or nil,
+    })
+    local stderr, printed = io.stderr, {}
+    io.stderr = { -- luacheck: ignore 122
+        write = function(_, text)
+            printed[#printed + 1] = text
+        end,
+    }
+    local reported = pcall(reporter.report_output, reporter, {
+        epoch_input_offset = 1,
+        input_output_offset = 2,
+        output_index = 9,
+        output_data = "\x01\xab",
+    })
+    io.stderr = stderr -- luacheck: ignore 122
+    assert(reported, "a failing output handler stopped the player")
+    if case == "none" then
+        assert(#received == 0 and #printed == 0, "an output without a handler was delivered or printed")
+    else
+        local output = received[1]
+        assert(
+            #received == 1
+                and output.label == "fixture"
+                and output.epoch_number == 2
+                and output.input_index == 4
+                and output.epoch_input_offset == nil
+                and output.input_output_offset == 2
+                and output.output_index == 9
+                and output.output_data == "0x01ab",
+            "the output handler received the wrong output"
+        )
+        local failure = "fixture: output handler failed at epoch 2, input 4, output 2: injected handler failure\n"
+        assert(table.concat(printed) == (case == "failing" and failure or ""), "wrong output handler failure")
+    end
+end
 -- A relaunched listener delivers every input again, from the files the one before it wrote, and stops
 -- when the chain no longer holds what a file holds.
 do
@@ -932,11 +1396,12 @@ do
             second.input = cartesi.tohex("changed")
         end
         relaunched_append("inputbox", 1, second)
-        local polled, poll_failure = pcall(relaunched.poll, relaunched)
         if changed then
-            assert(not polled and tostring(poll_failure):find("epoch history changed", 1, true), tostring(poll_failure))
+            local code, message = catch_fatal(relaunched.poll, relaunched)
+            assert(code == errors.EXIT_CHAIN_ERROR and message:find("epoch history changed", 1, true), message)
             assert(#delivered == 1, "an input that changed across a relaunch was delivered")
         else
+            local polled, poll_failure = pcall(relaunched.poll, relaunched)
             assert(polled, tostring(poll_failure))
             assert(
                 #delivered == 2 and delivered[2] == "4" and delivered.paths[2] == calls.paths[2],
@@ -957,7 +1422,10 @@ for _, field in ipairs({
     local mismatched = seal_event()
     mismatched[field] = field:match("^input") and 99 or eth.zero
     append("consensus", 2, mismatched)
-    assert(not pcall(session.poll, session) and not calls.sealed, "mismatched epoch seal was accepted")
+    assert(
+        catch_fatal(session.poll, session) == errors.EXIT_CHAIN_ERROR and not calls.sealed,
+        "mismatched epoch seal was accepted"
+    )
 end
 do
     local session, calls, append, input_event = accumulating()
@@ -965,14 +1433,20 @@ do
     assert(not pcall(session.poll, session) and #calls == 0, "missing input was accepted")
 end
 -- A settled epoch waits for the signer's own bond recovery, but not another submitter's. It finishes
--- only once the settling seal is irreversible and no transaction of the epoch is pending.
+-- only once the settling seal is irreversible and so is every nonce that holds a transaction of the epoch.
 for _, submitter in ipairs({ "alice", "bob" }) do
-    local pending
+    local unfinal = false
     local retiring = bridge.new({
         geometry = geometry,
+        budgets = budgets,
         transactions = {
-            pending = function()
-                return pending
+            pending = function() end,
+            has_unfinal_candidate = function(_, epoch_number, block)
+                assert(
+                    epoch_number == "2" and block == 5,
+                    "the epoch's nonces were not checked at the irreversible head"
+                )
+                return unfinal
             end,
             -- A mined recovery still needs its event to reach the observation head.
             receipt = function()
@@ -990,6 +1464,7 @@ for _, submitter in ipairs({ "alice", "bob" }) do
         factory = "factory",
         consensus = "consensus",
         player = {},
+        reporter = {},
         signer = { address = "alice" },
         label = "retiring",
         epoch = 2,
@@ -1039,38 +1514,39 @@ for _, submitter in ipairs({ "alice", "bob" }) do
     assert(#retiring:jobs(view) == 0, "a recovered or another submitter's bond left a job")
     retiring:tick()
     assert(not retiring.finished, "a settlement that is not yet irreversible finished the epoch")
-    view.irreversible, pending = 5, { context = { epoch = "2" } }
+    -- A transaction of the epoch mined above the irreversible head, or still pending
+    view.irreversible, unfinal = 5, true
     retiring:tick()
-    assert(not retiring.finished, "an epoch with a pending transaction finished")
-    pending = nil
+    assert(not retiring.finished, "an epoch with a transaction a reorganization can reopen finished")
+    unfinal = false
     retiring:tick()
     assert(retiring.finished, "an irreversible settlement did not finish the epoch")
 end
 -- A sentinel reports a job whose window is about to close or has closed, and a job without a window that
--- stays due, once each.
+-- stays due, once each. A move is also reported once its response budget has passed since the match called
+-- for it.
 do
     local reports = {}
     local sentinel = bridge.new_sentinel({
         geometry = geometry,
+        budgets = budgets,
         chain = {},
         abi = {},
         root = "root",
         factory = "factory",
         consensus = "consensus",
-        player = {
-            report_anomaly = function(_, kind, fmt, ...)
-                reports[#reports + 1] = kind .. " " .. string.format(fmt, ...)
-            end,
-        },
+        player = {},
+        reporter = new_reporter(reports),
         label = "sentinel",
         warning_blocks = 3,
+        seal_block = 0,
     })
     -- The sentinel holds the honest commitment, which must answer the match before block 10
     sentinel.claims = { root = { root = "one" } }
     local root = {
         address = "root",
         creation = { log = { blockHash = "block0", logIndex = "0x0" } },
-        descriptor = { height = geometry.mcycle_height, kind = 1, startInstant = 0, allowance = 1 },
+        descriptor = { level = 0, height = geometry.mcycle_height, kind = 1, startInstant = 0, allowance = 1 },
         joined = {},
         standing = { matchCount = 1 },
     }
@@ -1082,7 +1558,7 @@ do
         two = "two",
         responderDeadline = 10,
         eliminableAt = 15,
-        log = { blockHash = "block1", logIndex = "0x0" },
+        log = { blockHash = "block1", blockNumber = "0x1", logIndex = "0x0" },
     }
     local view = {
         ready = true,
@@ -1092,28 +1568,115 @@ do
         matches = { ["root:match"] = match },
         deleted = {},
         recovered = {},
+        -- No sentry claim is missing, and none can become overdue later
+        sentry_overdue_block = 0,
     }
     function sentinel.refresh()
         return view
     end
     local expected_reports = {
         [5] = {},
-        [6] = { "deadline_near advanceMatch at root: its window closes at block 10" },
+        [6] = { "deadline_near at epoch 7, tournament root: advanceMatch: its window closes at block 10" },
         [7] = {},
-        [9] = { "missed_deadline advanceMatch at root: its window closed at block 10" },
+        [9] = { "missed_deadline at epoch 7, tournament root: advanceMatch: its window closed at block 10" },
         [16] = {},
-        [17] = { "stalled_action eliminateMatchByTimeout at root: due since block 15" },
+        [17] = { "stalled_action at epoch 7, tournament root: eliminateMatchByTimeout: due since block 15" },
+        -- The move is overdue once the observed head, 4 blocks behind the tip, reaches block 1 + 100
+        [104] = {},
+        [105] = {
+            "action_overdue at epoch 7, tournament root: advanceMatch: due since block 1, "
+                .. "past its budget of 100 blocks",
+        },
     }
     -- The sentinel asks to observe the next block at which a report could first apply
-    local next_blocks = { [5] = 6, [6] = 9, [7] = 9, [9] = 17, [16] = 17, [17] = nil }
-    for _, tip in ipairs({ 5, 6, 7, 9, 16, 17 }) do
-        view.tip = tip
+    local next_blocks = { [5] = 6, [6] = 9, [7] = 9, [9] = 17, [16] = 17, [17] = 105, [104] = 105, [105] = nil }
+    for _, tip in ipairs({ 5, 6, 7, 9, 16, 17, 104, 105 }) do
+        view.tip, view.head = tip, tip - 4
         local first = #reports + 1
         local _, published, next_block = sentinel:watch()
         assert(not published, "a sentinel published")
         assert(next_block == next_blocks[tip], "unexpected sentinel next block at tip " .. tip)
         assert(
-            table.concat(reports, "\n", first) == table.concat(expected_reports[tip], "\n"),
+            table.concat(get_report_lines(reports, first), "\n") == table.concat(expected_reports[tip], "\n"),
+            "unexpected sentinel reports at tip " .. tip
+        )
+    end
+end
+-- A sentinel reports a missing root join once the backlog blocks and the response budget of level 0 have passed
+-- since the seal became final, and a missing inner join once the commitment and response budgets of its level
+-- have passed since the inner tournament was created. Each is reported once.
+do
+    local reports = {}
+    local sentinel = bridge.new_sentinel({
+        geometry = geometry,
+        budgets = { [0] = { commitment = 50, response = 5 }, [1] = { commitment = 40, response = 3 } },
+        chain = {},
+        abi = {},
+        root = "root",
+        factory = "factory",
+        consensus = "consensus",
+        player = {},
+        reporter = new_reporter(reports),
+        label = "sentinel",
+        cleanup = false,
+        seal_block = 12,
+        backlog_blocks = 8,
+    })
+    -- The sentinel holds the honest commitment of the root and of the inner tournament its match created
+    sentinel.claims = { root = { root = "one" }, inner = { root = "inner one" } }
+    local root = {
+        address = "root",
+        creation = { log = { blockHash = "block12", blockNumber = "0xc", logIndex = "0x0" } },
+        descriptor = { level = 0, startInstant = 12, allowance = 1000 },
+        joined = {},
+    }
+    local inner = {
+        address = "inner",
+        parent = "root",
+        parent_match = "root:match",
+        creation = { one = "one", two = "two", log = { blockHash = "block15", blockNumber = "0xf", logIndex = "0x0" } },
+        descriptor = { level = 1, startInstant = 15, allowance = 1000 },
+        joined = {},
+    }
+    local view = {
+        ready = true,
+        order = { root, inner },
+        contexts = { root = root, inner = inner },
+        events = {},
+        matches = {},
+        deleted = {},
+        recovered = {},
+        -- The seal at block 12 became final at block 20, which makes the sentries' claims overdue at block 33
+        final_seal_block = 20,
+        sentry_overdue_block = 33,
+    }
+    function sentinel.refresh()
+        return view
+    end
+    -- Each join is overdue once the observed head, 4 blocks behind the tip, reaches its due block plus its budget
+    local expected_reports = {
+        [20] = {},
+        [36] = {},
+        [37] = {
+            "action_overdue at epoch 7, tournament root: joinTournament: due since block 20, "
+                .. "past its budget of 13 blocks",
+        },
+        [61] = {},
+        [62] = {
+            "action_overdue at epoch 7, tournament inner: joinTournament: due since block 15, "
+                .. "past its budget of 43 blocks",
+        },
+        [63] = {},
+    }
+    -- After the reports, the next is deadline_near, once the root join's window closes within 10 blocks of 1002
+    local next_blocks = { [20] = 37, [36] = 37, [37] = 62, [61] = 62, [62] = 1001, [63] = 1001 }
+    for _, tip in ipairs({ 20, 36, 37, 61, 62, 63 }) do
+        view.tip, view.head = tip, tip - 4
+        local first = #reports + 1
+        local _, _, next_block = sentinel:watch()
+        assert(next_block == next_blocks[tip], "unexpected sentinel next block at tip " .. tip)
+        assert(
+            table.concat(get_report_lines(reports, first), "\n") == table.concat(expected_reports[tip], "\n"),
             "unexpected sentinel reports at tip " .. tip
         )
     end
@@ -1170,13 +1733,16 @@ for _, past_limit in ipairs({ false, true }) do
     local sealed = seal_event()
     sealed.inputIndexUpperBound = 3 + limit + (past_limit and 1 or 0)
     append("consensus", 2, sealed)
-    local polled = pcall(session.poll, session)
-    assert(#delivered == 1 and delivered[1] == limit - 1, "an input past the epoch's limit was delivered")
     if past_limit then
-        assert(not polled and not delivered.sealed, "a seal past the epoch's input limit was accepted")
+        assert(
+            catch_fatal(session.poll, session) == errors.EXIT_CHAIN_ERROR,
+            "a seal past the epoch's input limit was accepted"
+        )
+        assert(not delivered.sealed, "a seal past the epoch's input limit sealed the player")
     else
-        assert(polled and delivered.sealed == limit, "the capped seal was refused")
+        assert(pcall(session.poll, session) and delivered.sealed == limit, "the capped seal was refused")
     end
+    assert(#delivered == 1 and delivered[1] == limit - 1, "an input past the epoch's limit was delivered")
 end
 -- Depths count successors. Consensus tags use the node's block, and an
 -- unavailable tag must never silently fall back to latest.
@@ -1194,7 +1760,10 @@ do
     assert(source:head("safe") == 30 and source:head("finalized") == 20)
     assert(rpc_client.policy("12") == 12)
     for _, invalid in ipairs({ -1, 1.5, "latest", "-1", "1.5", "4foo", false }) do
-        assert(not pcall(rpc_client.policy, invalid), "invalid observation policy accepted")
+        assert(
+            catch_fatal(rpc_client.policy, invalid) == errors.EXIT_SETUP_ERROR,
+            "invalid observation policy accepted"
+        )
     end
     local rpc = source.rpc
     function source:rpc(method, args)
@@ -1223,7 +1792,7 @@ do
     session:poll()
     assert(#calls == 1)
     pending.blockHash = "reorg"
-    assert(not pcall(session.poll, session), "reorg beyond input policy was accepted")
+    assert(catch_fatal(session.poll, session) == errors.EXIT_CHAIN_ERROR, "reorg beyond input policy was accepted")
 end
 
 -- Tick scheduling must not mistake a delayed observation for the current
@@ -1259,6 +1828,7 @@ do
     }
     local client = bridge.new({
         geometry = geometry,
+        budgets = budgets,
         chain = source,
         transactions = publisher,
         abi = {},
@@ -1266,6 +1836,7 @@ do
         factory = "factory",
         consensus = "consensus",
         player = {},
+        reporter = {},
         signer = signer,
         label = "test",
     })
@@ -1319,6 +1890,7 @@ do
     local submitted = {}
     local client = bridge.new({
         geometry = geometry,
+        budgets = budgets,
         chain = {
             head = function()
                 return observed.tip, observed.tip_hash
@@ -1340,6 +1912,7 @@ do
         factory = "factory",
         consensus = "consensus",
         player = {},
+        reporter = {},
         signer = signer,
         label = "test",
     })
@@ -1388,10 +1961,10 @@ do
     function player.event_handler.commit_mcycle_claim()
         return parent_response
     end
-    function player.event_handler.commit_uarch_claim(_, input_index, period_index)
-        assert(input_index == 0)
+    function player.event_handler.commit_uarch_claim(_, epoch_input_offset, input_period_offset)
+        assert(epoch_input_offset == 0)
         builds = builds + 1
-        return repeated_claim(cartesi.keccak256(tostring(period_index)), geometry.uarch_height)
+        return repeated_claim(cartesi.keccak256(tostring(input_period_offset)), geometry.uarch_height)
     end
     local parent = {
         address = "root",
@@ -1446,6 +2019,7 @@ do
     }
     local client = bridge.new({
         geometry = geometry,
+        budgets = budgets,
         chain = {},
         abi = {
             -- This fixture exercises job derivation without publication.
@@ -1457,6 +2031,7 @@ do
         factory = "factory",
         consensus = "consensus",
         player = player,
+        reporter = {},
         signer = { address = "alice" },
         label = "replacement",
         transactions = {},
@@ -1519,6 +2094,97 @@ do
     assert(#client:jobs(refreshed) == 0, "claim execution scheduled an expired join")
 end
 
+-- A player pauses in a long computation. Running in a coroutine, the bridge yields at each pause and
+-- reports falling_behind_dispute once, when the tip it is resumed with reaches the commitment budget past
+-- the tip at which the computation started. Outside a coroutine, it runs the computation through. Either way
+-- it builds the same claim, and an error in the player propagates.
+do
+    local response = repeated_claim(cartesi.keccak256("paused"), geometry.mcycle_height)
+    local pauses, reports = 0, {}
+    local player = { event_handler = {} }
+    function player.event_handler.commit_mcycle_claim()
+        for _ = 1, 3 do
+            pauses = pauses + 1
+            coroutine.yield()
+        end
+        return response
+    end
+    local root = {
+        address = "root",
+        creation = creation,
+        descriptor = {
+            initialHash = hash,
+            baseCycle = evmu.bint(0),
+            height = geometry.mcycle_height,
+            log2Stride = geometry.uarch_height,
+            level = 0,
+            kind = 1,
+            startInstant = 0,
+            allowance = 100,
+        },
+        joined = {},
+        standing = { matchCount = 1 },
+    }
+    local view = {
+        head = 4,
+        tip = 8,
+        order = { root },
+        contexts = { root = root },
+        events = {},
+        matches = {},
+        deleted = {},
+        recovered = {},
+    }
+    local function new_client()
+        return bridge.new({
+            geometry = geometry,
+            budgets = { [0] = { commitment = 5, response = 1 }, [1] = { commitment = 5, response = 1 } },
+            chain = {},
+            abi = {},
+            root = "root",
+            factory = "factory",
+            consensus = "consensus",
+            epoch = 2,
+            player = player,
+            reporter = new_reporter(reports),
+            signer = { address = "alice" },
+            label = "paused",
+            transactions = {},
+        })
+    end
+    local expected = bridge.encode_claim(response, geometry.mcycle_height)
+    local client = new_client()
+    local task = coroutine.create(client.update_claims)
+    assert(coroutine.resume(task, client, view))
+    local yields = 0
+    for _, tip in ipairs({ 10, 13, 20 }) do
+        assert(coroutine.status(task) == "suspended", "the bridge did not yield at a player pause")
+        yields = yields + 1
+        assert(coroutine.resume(task, tip))
+        assert(#reports == (tip >= 13 and 1 or 0), "falling_behind_dispute was not reported once at the budget")
+    end
+    assert(coroutine.status(task) == "dead" and yields == 3 and pauses == 3)
+    assert(client.claims.root.root == expected.root, "the paused computation built another claim")
+    assert(
+        reports[1].kind == "falling_behind_dispute"
+            and reports[1].event_handler_name == "commit_mcycle_claim"
+            and reports[1].elapsed_blocks == 5
+            and reports[1].budget == 5
+            and reports[1].message == "at epoch 7: commit_mcycle_claim has run for 5 blocks, past its budget of 5",
+        "unexpected falling_behind_dispute report"
+    )
+    client = new_client()
+    client:update_claims(view)
+    assert(pauses == 6 and #reports == 1 and client.claims.root.root == expected.root, "the unpaused run differed")
+    function player.event_handler.commit_mcycle_claim()
+        coroutine.yield()
+        error("player failure")
+    end
+    local failing = new_client()
+    local ok, err = pcall(failing.update_claims, failing, view)
+    assert(not ok and tostring(err):find("player failure"), "a player error did not propagate")
+end
+
 -- A restarted bridge binds its claims from the chain. After the joining windows close, a fresh bridge
 -- binds the root and child claims its signer joined, and binds nothing for another signer's joins.
 do
@@ -1576,13 +2242,12 @@ do
             matches = {},
             deleted = {},
             recovered = {},
+            -- The sentries' claims became overdue long ago
+            sentry_overdue_block = 0,
         }
     end
     local function new_client(sentinel)
         local player = { event_handler = {}, reports = {}, builds = 0 }
-        function player.report_anomaly(_, kind, fmt, ...)
-            player.reports[#player.reports + 1] = { kind = kind, message = string.format(fmt, ...) }
-        end
         function player.event_handler.commit_mcycle_claim()
             player.builds = player.builds + 1
             return mcycle_response
@@ -1594,15 +2259,18 @@ do
         local construct = sentinel and bridge.new_sentinel or bridge.new
         return construct({
             geometry = geometry,
+            budgets = budgets,
             chain = {},
             abi = {},
             root = "root",
             factory = "factory",
             consensus = "consensus",
             player = player,
+            reporter = new_reporter(player.reports),
             signer = not sentinel and { address = "alice" } or nil,
             label = "restarted",
             transactions = not sentinel and {} or nil,
+            seal_block = 0,
         })
     end
     local client = new_client()
@@ -1630,8 +2298,16 @@ do
     absent:update_claims(new_view("bob", "other root", "other child"))
     assert(not absent.claims.root and not absent.claims.child, "a join of another commitment bound a claim")
     local report = absent.player.reports[1]
+    local unjoined_message = "at epoch 7, tournament root: local commitment "
+        .. root_claim.root
+        .. " was not joined before its window closed at block 1"
     assert(
-        #absent.player.reports == 1 and report.kind == "unjoined_claim" and report.message == "at tournament root",
+        #absent.player.reports == 1
+            and report.kind == "unjoined_claim"
+            and report.tournament == "root"
+            and report.local_commitment == root_claim.root
+            and report.deadline_block == 1
+            and report.message == unjoined_message,
         "the unjoined claim was not reported once"
     )
 
@@ -1673,11 +2349,23 @@ do
                 if missing == "neither" then
                     assert(#reports == 0, "another signer's joins were reported as missing")
                 else
+                    -- A sentinel also reports the join it expected as missed, once
                     assert(
-                        #reports == 1
+                        #reports == (sentinel and 2 or 1)
                             and reports[1].kind == "unjoined_claim"
-                            and reports[1].message == "at tournament " .. missing,
+                            and reports[1].tournament == missing,
                         "the closed window was not reported once"
+                    )
+                    local missed = "at epoch 7, tournament "
+                        .. missing
+                        .. ": joinTournament: its window closed at block 10"
+                    assert(
+                        not sentinel
+                            or reports[2].kind == "missed_deadline"
+                                and reports[2].action == "joinTournament"
+                                and reports[2].deadline_block == 10
+                                and reports[2].message == missed,
+                        "a sentinel did not report the missed join once"
                     )
                 end
             end
@@ -1707,6 +2395,7 @@ do
             name = "CommitmentJoined",
             address = address,
             commitment = commitment,
+            finalStateHash = "final of " .. commitment,
             submitter = "bob",
             log = { blockHash = block_hash, logIndex = index },
         }
@@ -1729,11 +2418,28 @@ do
         local reports = running.player.reports
         assert(#reports == 2, "conflicts were missed or reported more than once")
         for index, address in ipairs({ "root", "child" }) do
-            local root = address == "root" and root_claim.root or child_claim.root
-            assert(reports[index].kind == "conflicting_claim")
+            local claim = address == "root" and root_claim or child_claim
+            local conflict = reports[index]
             assert(
-                reports[index].message
-                    == "at " .. address .. ": observed other " .. address .. ", locally computed " .. root
+                conflict.kind == "conflicting_claim"
+                    and conflict.tournament == address
+                    and conflict.commitment == "other " .. address
+                    and conflict.final_state_hash == "final of other " .. address
+                    and conflict.submitter == "bob"
+                    and conflict.local_commitment == claim.root
+                    and conflict.local_final_state_hash == claim.final_state
+            )
+            assert(
+                conflict.message
+                    == string.format(
+                        "at epoch 7, tournament %s: other %s ending in final of other %s by bob, "
+                            .. "locally computed %s ending in %s",
+                        address,
+                        address,
+                        address,
+                        claim.root,
+                        claim.final_state
+                    )
             )
         end
         assert(running.claims.root and running.claims.child, "reporting a conflict lost the local claims")
@@ -1821,14 +2527,20 @@ do
                         assert(#reports == 0, "a winning local commitment was reported as lost")
                     else
                         assert(#reports == 1 and reports[1].kind == "lost_match", "a lost match was not reported once")
+                        local outcome = winner == 0 and "eliminated" or "lost"
+                        local result = outcome == "eliminated" and "was eliminated with its opponent"
+                            or "lost to its opponent"
                         assert(
-                            reports[1].message
-                                == "at "
-                                    .. address
-                                    .. ": local commitment "
-                                    .. root
-                                    .. " "
-                                    .. (winner == 0 and "was eliminated with its opponent" or "lost to its opponent")
+                            reports[1].tournament == address
+                                and reports[1].local_commitment == root
+                                and reports[1].outcome == outcome
+                                and reports[1].message
+                                    == string.format(
+                                        "at epoch 7, tournament %s: local commitment %s %s",
+                                        address,
+                                        root,
+                                        result
+                                    )
                         )
                     end
                     assert(checking.claims.root and checking.claims.child, "loss reporting changed claim bindings")
@@ -1919,8 +2631,13 @@ do
         local unjoined = new_client(sentinel)
         unjoined.epoch = evmu.bint(7)
         unjoined:update_claims(view)
-        assert(not unjoined.claims.root and #unjoined.player.reports == 2)
-        assert(unjoined.player.reports[2].message == message, "an unbound local claim missed the sentry mismatch")
+        -- The unjoined claim, the missed join a sentinel expected, and the sentry mismatch
+        local unjoined_reports = unjoined.player.reports
+        assert(not unjoined.claims.root and #unjoined_reports == (sentinel and 3 or 2))
+        assert(
+            unjoined_reports[#unjoined_reports].message == message,
+            "an unbound local claim missed the sentry mismatch"
+        )
 
         local replacement = new_view("bob")
         checking:update_claims(replacement)
@@ -2036,6 +2753,57 @@ do
         assert(not acceptance(unavailable, good), "missing local computation allowed acceptance")
     end
 
+    -- A validator whose signer is a registered sentry claims the root computation's final state for the epoch
+    -- once, until the epoch settles, even after its joining window closed without its join. Once a result is
+    -- staged, the claim's window ends with the claim staging period. Another sentry's claim does not count as its
+    -- own.
+    do
+        local function sentry_claim_job(claimant, view)
+            for _, job in ipairs(claimant:jobs(view)) do
+                if job.kind == "submitSentryClaim" then
+                    return job
+                end
+            end
+        end
+        local view = new_view("alice")
+        view.sentry_claims = {}
+        local sentry = new_client()
+        sentry.epoch = evmu.bint(7)
+        sentry.abi = {
+            calldata = function(_, name, arguments)
+                return { name = name, arguments = arguments }
+            end,
+        }
+        sentry:update_claims(view)
+        assert(not sentry_claim_job(sentry, view), "a signer that is not a sentry claimed")
+        view.sentry_id = 2
+        local job = assert(sentry_claim_job(sentry, view), "a sentry did not claim")
+        assert(job.root == root_claim.root and job.first == 0 and job.last == math.maxinteger)
+        local transaction = assert(sentry:prepare(job, view.tip))
+        assert(transaction.to == "consensus" and transaction.data.name == "submitSentryClaim")
+        assert(
+            transaction.data.arguments[1] == sentry.epoch and transaction.data.arguments[2] == root_claim.final_state,
+            "the sentry claim is not the root computation's final state"
+        )
+        view.contexts.root.joined = {}
+        sentry:update_claims(view)
+        assert(not sentry.claims.root and sentry_claim_job(sentry, view), "an unjoined root claim was not claimed")
+        view.sentry_claims[1] = {}
+        assert(sentry_claim_job(sentry, view), "another sentry's claim counted as the signer's")
+        view.sentry_claims[2] = {}
+        assert(not sentry_claim_job(sentry, view), "a sentry claimed twice")
+        view.sentry_claims[2] = nil
+        sentry.claim_staging_period = 10
+        view.staged = { log = { blockHash = "staging", blockNumber = "0x14", logIndex = "0x0" } }
+        job = assert(sentry_claim_job(sentry, view), "a staged result stopped the sentry claim")
+        assert(job.last == 30, "the sentry claim outlasted the claim staging period")
+        view.staged = nil
+        view.settled = {}
+        assert(not sentry_claim_job(sentry, view), "a sentry claimed a settled epoch")
+        local unbuilt = new_client()
+        assert(not sentry_claim_job(unbuilt, new_view("alice")), "a sentry claimed before computing the root claim")
+    end
+
     -- A prepared acceptance is rechecked against the refreshed branch before publication. An already
     -- pending acceptance becomes obsolete when a replacement staging event disagrees with local execution.
     do
@@ -2072,6 +2840,7 @@ do
         local reports, submissions = {}, 0
         local checking = bridge.new({
             geometry = geometry,
+            budgets = budgets,
             epoch = monitored_epoch,
             root = "root",
             factory = "factory",
@@ -2089,12 +2858,8 @@ do
                     return "0x"
                 end,
             },
-            player = {
-                event_handler = {},
-                report_anomaly = function(_, anomaly, fmt, ...)
-                    reports[#reports + 1] = { kind = anomaly, message = string.format(fmt, ...) }
-                end,
-            },
+            player = { event_handler = {} },
+            reporter = new_reporter(reports),
             signer = { address = "alice" },
             label = "proof",
             transactions = {
@@ -2164,8 +2929,13 @@ do
                     #reports == 1 and reports[1].kind == "staging_proof_failed",
                     "staging failure bypassed the handler"
                 )
-                assert(reports[1].message:find(tostring(monitored_epoch), 1, true))
-                assert(reports[1].message:find("root", 1, true) and reports[1].message:find(checking.terminal, 1, true))
+                assert(
+                    reports[1].tournament == "root"
+                        and reports[1].error:find("machine word proof root mismatch", 1, true)
+                        and reports[1].message:find("at epoch 7, tournament root: ", 1, true)
+                        and reports[1].message:find(reports[1].error, 1, true),
+                    "staging failure lacks its context"
+                )
                 checking:tick()
                 assert(#reports == 1 and submissions() == 0, "terminal staging failure repeated or published")
             end
@@ -2198,13 +2968,22 @@ do
                                 and tostring(err):find("native and Solidity transition verification disagree", 1, true),
                             "verification disagreement did not stop"
                         )
+                        local report = reports[1]
                         assert(
-                            #reports == 1 and reports[1].kind == "transition_verification_mismatch",
+                            #reports == 1 and report.kind == "transition_verification_mismatch",
                             "verification disagreement bypassed the handler or repeated"
                         )
+                        assert(
+                            report.tournament == "root"
+                                and report.block_hash == "block4"
+                                and report.native_accepted == native_valid
+                                and report.solidity_accepted == solidity_valid
+                                and report.expected_final_state_hash == "expected hash"
+                                and report.obtained_final_state_hash == "native result",
+                            "verification report lacks its fields"
+                        )
                         for _, text in ipairs({
-                            tostring(monitored_epoch),
-                            "root",
+                            "at epoch 7, tournament root: ",
                             "block4",
                             "expected hash",
                             "native result",
@@ -2243,18 +3022,17 @@ end
 
 -- A transaction the player cannot publish is reported once each time the reason changes.
 do
-    local player = { event_handler = {}, reports = {} }
-    function player.report_anomaly(_, kind, fmt, ...)
-        player.reports[#player.reports + 1] = { kind = kind, message = string.format(fmt, ...) }
-    end
+    local reports = {}
     local client = bridge.new({
         geometry = geometry,
+        budgets = budgets,
         chain = {},
         abi = {},
         root = "root",
         factory = "factory",
         consensus = "consensus",
-        player = player,
+        player = {},
+        reporter = new_reporter(reports),
         signer = { address = "alice" },
         label = "blocked",
         transactions = {},
@@ -2265,13 +3043,15 @@ do
     client:report_blocked({ blocked = "fee_ceiling", nonce = 3 })
     client:report_blocked({ published = true })
     client:report_blocked(short)
-    local reports = player.reports
     assert(
         #reports == 3
             and reports[1].kind == "insufficient_funds"
-            and reports[1].message == "at nonce 3: needs 10 wei, has 1 wei"
+            and reports[1].nonce == 3
+            and reports[1].needed == "10"
+            and reports[1].available == "1"
+            and reports[1].message == "at epoch 7: nonce 3: needs 10 wei, has 1 wei"
             and reports[2].kind == "fee_ceiling"
-            and reports[2].message == "at nonce 3"
+            and reports[2].message == "at epoch 7: nonce 3"
             and reports[3].kind == "insufficient_funds",
         "blocked transactions were not reported once per change"
     )
@@ -2304,6 +3084,7 @@ do
     }
     local client = bridge.new({
         geometry = geometry,
+        budgets = budgets,
         chain = {
             head = function()
                 return observed.tip, observed.tip_hash
@@ -2318,6 +3099,7 @@ do
         factory = "factory",
         consensus = "consensus",
         player = {},
+        reporter = {},
         signer = signer,
         label = "pending",
     })
@@ -2394,6 +3176,7 @@ do
     local function new_client(epoch_number, keys, lasts)
         local client = bridge.new({
             geometry = geometry,
+            budgets = budgets,
             chain = {
                 head = function()
                     return observed.tip, observed.tip_hash
@@ -2408,6 +3191,7 @@ do
             factory = "factory",
             consensus = "consensus",
             player = {},
+            reporter = {},
             signer = signer,
             label = "epoch " .. epoch_number,
             epoch = epoch_number,
@@ -2479,15 +3263,23 @@ end
 
 -- Missing sentry claims use the registry and epoch bitmap at the observed block,
 -- including votes made before address rotation. Nothing is reported from partial reads.
+-- The claims are overdue once the backlog blocks and the response budget of level 0
+-- have passed since the seal became final, whether or not the epoch is staged.
 do
     local monitored_epoch = evmu.bint(1) << 80
     local addresses = { "0x" .. string.rep("11", 20), "0x" .. string.rep("22", 20) }
     local replacement = "0x" .. string.rep("33", 20)
-    local state = { head = 12, tip = 16, branch = "", votes = {}, addresses = { table.unpack(addresses) }, calls = 0 }
-    local function new_monitor(policy, warning)
+    -- The finalized block is lag blocks behind the tip
+    local state =
+        { head = 12, tip = 16, lag = 14, branch = "", votes = {}, addresses = { table.unpack(addresses) }, calls = 0 }
+    local function new_monitor(backlog)
         local anomalies = {}
         local chain = {
-            head = function()
+            head = function(_, policy)
+                if policy == "finalized" then
+                    local finalized = state.tip - state.lag
+                    return finalized, "block" .. finalized .. state.branch, state.tip, "tip"
+                end
                 return state.head, "block" .. state.head .. state.branch, state.tip, "tip"
             end,
             is_canonical = function(_, number, block_hash)
@@ -2544,6 +3336,16 @@ do
             call = function(_, address, data, block)
                 assert(address == "consensus")
                 assert(block.blockHash == "block" .. state.head .. state.branch and block.requireCanonical)
+                -- Whether the sentries agree with the staged result only schedules acceptance, which this test
+                -- does not check, so the read is not counted
+                if data.name == "canAcceptStagedTournamentResult" then
+                    return cartesi.tohex(
+                        evmu.encode_abi(
+                            "(bool,bool,bool,uint256,bytes32,bytes32)",
+                            { true, false, false, monitored_epoch, hash, hash }
+                        )
+                    )
+                end
                 state.calls = state.calls + 1
                 local name, arguments = data.name, data.arguments
                 if name == "getNumberOfSentries" then
@@ -2564,6 +3366,7 @@ do
         }
         local monitor = bridge.new_sentinel({
             geometry = geometry,
+            budgets = { [0] = { commitment = 5, response = 1 }, [1] = { commitment = 5, response = 1 } },
             chain = chain,
             abi = {
                 event = function(_, item)
@@ -2578,14 +3381,12 @@ do
             consensus = "consensus",
             epoch = monitored_epoch,
             initial_hash = hash,
-            observation_policy = policy or 4,
-            warning_blocks = warning or 3,
+            seal_block = 1,
+            seal_hash = "block1",
+            backlog_blocks = backlog or 2,
             label = "sentinel",
-            player = {
-                report_anomaly = function(_, kind, fmt, ...)
-                    anomalies[#anomalies + 1] = { kind = kind, message = string.format(fmt, ...) }
-                end,
-            },
+            player = {},
+            reporter = new_reporter(anomalies),
         })
         -- Isolate monitoring from local computation and the validator's transaction jobs.
         function monitor.update_claims()
@@ -2598,17 +3399,21 @@ do
     end
     local monitor, anomalies = new_monitor()
     local _, _, next_block = monitor:watch()
+    -- The seal at block 1 became final at block 15, so the claims are overdue once the observed head, 4 blocks
+    -- behind the tip, reaches block 15 + 2 + 1
     assert(
-        next_block == 17 and #anomalies == 0 and state.calls == 0,
-        "the tip triggered a warning before the observed head reached the threshold"
+        next_block == 22 and #anomalies == 0 and state.calls == 0,
+        "the claims were read before the observed head reached the overdue block"
     )
-    state.head, state.tip = 13, 17
+    state.head, state.tip = 18, 22
     monitor:watch()
     assert(#anomalies == 2, "missing claims were not reported at the threshold")
     for id, anomaly in ipairs(anomalies) do
         assert(anomaly.kind == "sentry_claim_missing")
         assert(
-            anomaly.message:find(tostring(monitored_epoch), 1, true) and anomaly.message:find(addresses[id], 1, true)
+            anomaly.sentry_address == addresses[id]
+                and anomaly.sentry_id == id
+                and anomaly.message:find("at epoch 7: sentry " .. addresses[id], 1, true)
         )
     end
     monitor:watch()
@@ -2634,18 +3439,19 @@ do
     local rotated, rotated_reports = new_monitor()
     rotated:watch()
     assert(#rotated_reports == 0, "rotation discarded a vote made under the old address")
-    state.votes, state.branch = {}, "replacement"
+    state.votes = {}
     monitor:watch()
-    assert(#anomalies == 4, "a replacement staging log did not report again")
-    state.head, state.tip, state.settled = 14, 18, true
+    assert(#anomalies == 2, "a sentry's missing claim was reported twice")
+    state.head, state.tip, state.settled = 18, 22, true
     state.calls = 0
     local settled, settled_reports = new_monitor()
     settled:watch()
     assert(#settled_reports == 0 and state.calls == 0, "settled epochs still expected sentry claims")
     state.settled, state.unstaged = false, true
-    new_monitor():watch()
-    assert(state.calls == 0, "an unstaged epoch expected sentry claims")
-    state.unstaged, state.addresses = false, {}
+    local unstaged, unstaged_reports = new_monitor()
+    unstaged:watch()
+    assert(#unstaged_reports == 2, "an unstaged epoch did not expect sentry claims")
+    state.unstaged, state.addresses, state.calls = false, {}, 0
     local empty, empty_reports = new_monitor()
     empty:watch()
     assert(#empty_reports == 0 and state.calls == 1, "an empty registry produced missing claims")
@@ -2666,17 +3472,19 @@ do
     state.reorg_during_read = false
     reorganized:watch()
     assert(#reorg_reports == 2, "a rejected observation prevented reporting after recovery")
-    state.head, state.tip = 12, 40
-    local tagged = new_monitor("finalized")
-    local _, _, tagged_next = tagged:watch()
-    assert(tagged_next == 41, "a finalized observation did not wait for the next tip")
-    local delayed = new_monitor()
-    local _, _, delayed_next = delayed:watch()
-    assert(delayed_next == 41, "a delayed observation scheduled a past tip")
-    state.head, state.tip = 10, 14
-    local immediate, immediate_reports = new_monitor(4, 0)
+    -- Before the seal is final, the claims are due from the seal's block plus the current finality lag
+    state.head, state.tip, state.lag, state.calls = 12, 16, 30, 0
+    local unfinal, unfinal_reports = new_monitor()
+    local _, _, unfinal_next = unfinal:watch()
+    assert(
+        unfinal_next == 38 and #unfinal_reports == 0 and state.calls == 0,
+        "claims were expected before the seal was final"
+    )
+    state.lag = 14
+    local immediate, immediate_reports = new_monitor(0)
+    state.head, state.tip = 16, 20
     immediate:watch()
-    assert(#immediate_reports == 2, "zero warning blocks did not report at staging")
+    assert(#immediate_reports == 2, "zero backlog blocks did not report one response budget after finality")
 end
 
 print("PRT bridge encoding, scheduling, input streaming, and process-boundary tests passed.")

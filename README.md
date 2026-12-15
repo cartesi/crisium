@@ -15,7 +15,8 @@ crisium was developed in cartesi/machine-emulator, under `doc/recipes`, and move
 ## Installing
 
 crisium needs the Cartesi Machine emulator with its Lua 5.4 bindings, at the version `dependencies.lock` pins, and
-the `dkjson` and LuaSocket Lua libraries. A validator also needs Foundry's `cast`, which signs its transactions.
+the `dkjson` and LuaSocket Lua libraries, plus LuaSec for `https://` and `wss://` URLs. A validator also needs
+Foundry's `cast`, which signs its transactions.
 
 ```sh
 make install PREFIX=/usr/local
@@ -51,28 +52,69 @@ From the application's address, crisium discovers the consensus, the input box a
 every epoch from `--first-epoch` (0 by default) or the oldest checkpoint present, whichever comes later. Epoch N starts
 from the machine in `epoch-N` of the checkpoint directory, which the epoch's seal must match. When epoch 0's checkpoint
 is missing, crisium stores it from `--template`, the stored machine of the application's template, which must have the
-template hash the application names. At each seal, it stores the next epoch's checkpoint.
+template hash the application names. A template that already commits to outputs also needs `--outputs-frontier`, the
+frontier of those outputs, for crisium to check the outputs Merkle root. At each seal, it stores the next epoch's
+checkpoint.
 
 The state directory holds the transaction journal, the inputs of each epoch crisium follows, and one epoch directory
 per epoch, from which a relaunched crisium resumes. crisium removes an epoch's inputs once the epoch finishes. It keeps
 the checkpoints and epoch directories of the newest `--keep-epochs` finished epochs (1 by default) and removes older
 ones.
 
-A validator plays the dispute. It signs with an account of its own, which no other process may use.
+A validator plays the dispute. It signs with an account of its own, which no other process may use: a keystore, the
+account at an index of a mnemonic, or a key in AWS KMS.
 
 ```sh
 crisium --mode=validator --keystore=FILE --password-file=FILE ...
+crisium --mode=validator --mnemonic=FILE --mnemonic-index=N ...
+AWS_KMS_KEY_ID=KEY crisium --mode=validator --aws ...
 ```
+
+With `--aws`, `cast` reads the region and the credentials from the environment, as the AWS tools do.
+
+With `--sentry`, a validator whose account is one of the application's registered sentries also acts as that
+sentry, and claims the final machine state of each epoch it computes. Every validator accepts a staged result as
+soon as every sentry agrees with it, instead of after the claim staging period.
 
 crisium observes inputs at the `finalized` block and dispute events four blocks behind the tip, unless
 `--input-policy` and `--dispute-policy` choose otherwise. With `--ws=URL`, crisium waits for the node to push new block
 headers, and still reads the tip once per `--poll-interval` in case it missed one. `crisium --help` describes every
 option, and `crisium --version` prints the version. `crisium-avert.sh PID_FILE crisium ...` relaunches crisium
-whenever it exits.
+whenever it exits, waiting 1 second, twice as long after each run shorter than a minute, up to a minute.
 
-By default crisium prints each anomaly to stderr as `<label>: <kind> <message>`. With `--anomaly-handler=MODULE`, it
-calls the function the Lua module `MODULE` returns with each anomaly's kind and message instead. The handler runs
-inside crisium's pass, so it must return quickly and hand slow work, such as alerting someone, to another process.
+When relaunching cannot help, crisium exits with a code that says what the operator must fix, and `crisium-avert.sh`
+then stops with the same code. Code 3 (setup error) means crisium was launched wrong for the deployment, such as with
+an invalid option, a template or state directory of another application, chain or signer, or a TLS certificate
+crisium does not trust. Code 4 (state error) means crisium's own files are damaged, unreadable or of another format
+version, such as a corrupt journal or epoch directory. Code 5 (chain error) means the chain contradicts what crisium
+recorded, such as an epoch history that changed under the inputs crisium stored, or cannot accept a transaction
+crisium must send. Its last line on stderr, `crisium: <message>`, says why. Any other error exits 1, and
+`crisium-avert.sh` relaunches it.
+
+With `--health-check-address=HOST:PORT`, crisium answers health checks over HTTP. `/livez` answers 200, which shows
+that crisium's loop is still turning. crisium answers between its turns. A machine run pauses for that about every
+five seconds, but storing a machine or building a proof does not, and before crisium follows the chain it may spend
+minutes storing the first checkpoint. Give a probe a timeout longer than that, or a startup grace period, so that it does not kill a
+crisium that is computing.
+
+`--rpc` takes an `http://` or `https://` URL, and `--ws` a `ws://` or `wss://` URL. Without them, crisium reads the
+URLs from `CRISIUM_RPC` and `CRISIUM_WS`. A URL that carries a provider's API key belongs there, since every user of
+the host can read crisium's command line, while only its own user can read its environment. Over TLS, crisium checks
+that the node's certificate comes from a CA in the file `SSL_CERT_FILE` names, or else in the system's CA file, and
+that it names the URL's host.
+
+By default crisium prints each anomaly to stderr as `<label>: <kind> <message>`, where the message says where the
+anomaly occurred, such as `at epoch 7, input 1042: ...`, and what happened. With `--anomaly-handler=MODULE`, it calls
+the function the Lua module `MODULE` returns with each anomaly instead: a table with its `kind`, `label`, `epoch_number`
+and `message`, the `input_index` or `tournament` where it occurred, if any, and the fields of its kind, which
+[doc/design.md](doc/design.md#anomalies) lists. The handler runs inside crisium's pass, so it must return quickly and
+hand slow work, such as alerting someone, to another process.
+
+With `--output-handler=MODULE`, crisium calls the function the Lua module `MODULE` returns with each output of each
+accepted input, so a deployment can apply its own rules to them, such as limits on the tokens a voucher transfers. The
+handler also runs inside crisium's pass, which it delays. Analyze each output in the handler, unless sending it to
+another process takes less time than the analysis would. [doc/design.md](doc/design.md#outputs) describes the table
+it receives.
 
 ## Building and testing
 
@@ -96,10 +138,12 @@ so an emulator whose uarch changed is tested with the step that matches it.
 
 | Target | Runs |
 | --- | --- |
-| `test` | The Lua checks, the check of Dave's ABIs, the release tarball test, the bridge, transaction, proof and player tests, and the smoke demo, for every commit |
+| `test` | The Lua checks, the check of Dave's ABIs, the release tarball test, the bridge, TLS, signer, transaction, proof and player tests, and the smoke demo, for every commit |
 | `test-end-to-end` | The demo with disputes, with a restart and with a reorg, for changes to persistence or the bridge, and before releases |
 | `test-prt-bridge` | The demo with the current sources on the host, with only Anvil in the PRT image |
 | `test-prt-bridge-unit` | The bridge tests |
+| `test-tls` | The TLS tests, against a local node with a certificate from a CA the test makes |
+| `test-signer` | The tests of the mnemonic and AWS KMS signers, against a local fake of KMS |
 | `test-prt-transactions` | The transaction tests, on Anvil |
 | `test-prt-proofs` | The proof tests, on a chain of their own |
 | `test-player` | The player tests, with synthetic state and then against the fixture machines |
@@ -134,7 +178,8 @@ The demo targets accept these variables.
 
 These values are demo settings, not a guarantee of timely inclusion or of safety against reorgs.
 
-Each demo run creates a directory under `cache/prt-chain/`, or under the absolute host path in `PRT_OUTPUT_DIR`.
+Each demo run writes to `cache/prt-chain/run/`, or to `run/` under the absolute host path in `PRT_OUTPUT_DIR`, and
+replaces the previous run's files.
 
 | Path | Contents |
 | --- | --- |

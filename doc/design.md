@@ -80,7 +80,19 @@ account.
 
 The process follows every epoch from its first one. For each epoch, an epoch
 listener delivers the inputs and the seal to a player, and then a dispute bridge
-answers the epoch's tournament. The bridge calls the player's handlers directly.
+answers the epoch's tournament.
+
+The epochs take turns in one thread. Each epoch works in a coroutine of its own,
+either a pass over the tip (the listener polls, and the bridge ticks once the
+epoch is sealed) or a step of the player's work without a deadline. A long
+computation pauses about every five seconds, and the process gives the other
+epochs their turn and reads the tip before resuming it. A paused computation is
+always resumed, and nothing else calls into its player in the meantime. The
+bridge runs each call to a player in a coroutine of its own, so it sees each
+pause, and reports `falling_behind_dispute` once the computation has run past
+the budget Dave's clocks grant it. A new block starts a pass for every epoch,
+and the status is sent to `--status-socket` once every epoch has passed the same block.
+Health checks are answered between turns, so one waits while a turn computes.
 
 The honest player stores each epoch in `epoch-N` of its state directory, which
 holds the epoch machine and its snapshot, the machine cache, the claim forests,
@@ -98,7 +110,12 @@ arrive while it awaits settlement, so each epoch's inputs are executed before
 its seal arrives, and the seal only finalizes the claim.
 
 The epoch listener reads the `InputBox` and consensus logs through the block its
-input policy selects. For each `InputAdded` of the application, it requires
+input policy selects, from the previous seal's block, or the consensus
+deployment block for epoch zero. A seal takes the inputs added before it up to
+the epoch's input limit, so only two kinds of epoch can have inputs in earlier
+blocks: epoch zero, whose seal takes the inputs added before the consensus
+existed, and an epoch after a seal that took the limit. Their listener starts at
+the block of the epoch's first input instead, found by its index. For each `InputAdded` of the application, it requires
 consecutive global indices and calls the player's `input_added(index -
 input_begin, filename)` with the exact input bytes in a file the listener
 writes under `<state>/inputs/epoch-N/`, which lasts until the epoch is finished.
@@ -122,9 +139,14 @@ A checkpoint is the machine the next epoch starts from. Each
 outputs frontier in the format of the `cartesi-machine` `outputs_frontier`
 option), and `epoch.json` (the format version, the initial and final machine
 hashes, the outputs Merkle root and count, the input count, and the period geometry).
-The outputs frontier lets the next epoch continue the output history. An epoch
-without outputs leaves it unchanged, and the template's checkpoint holds an
-empty one.
+The outputs frontier lets the next epoch continue the output history and check
+the outputs Merkle root the machine writes. An epoch without outputs leaves it
+unchanged. The template's checkpoint holds the frontier given with
+`--outputs-frontier`, whose root must be the template's outputs Merkle root, or
+an empty one for a template that commits to no outputs. A template that commits
+to outputs without `--outputs-frontier` gets a checkpoint with neither the
+frontier nor the output count. No later checkpoint has them either, so crisium
+checks no outputs Merkle root, and says so when it starts.
 
 A checkpoint is written under `<directory>.tmp` and renamed into place, so it is
 either complete or absent. The honest player runs on the durable driver with the
@@ -225,7 +247,7 @@ propagation uses the parent claim's tree.
 | MatchCreated(h, one, two, leftOfTwo, responderDeadline, eliminableAt) | Holder of one responds. Holder of two may win by timeout. Everyone installs elimination | Respond with reveal_bisection(one, 0, H, leftOfTwo), or seal_divergence(one, 0, leftOfTwo) for H = 1. Timeout uses the root children of two. Elimination needs no computation | Respond before responderDeadline. Timeout in [responderDeadline, eliminableAt). Eliminate from eliminableAt |
 | MatchAdvanced(h, one, two, otherParent, leftNode, pos, currentHeight, responderDeadline, eliminableAt) | Replace all three match jobs. Responder r is one when H - currentHeight is even, otherwise two. Holder of r responds. Holder of the other side may win by timeout. Everyone installs elimination | reveal_bisection(r, pos, currentHeight, leftNode), or seal_divergence(r, pos, leftNode) at height 1. Timeout uses the root children of the other claim | Same as MatchCreated |
 | LeafMatchSealed(h, one, two, agreeState, pos, f1, f2, d1, d2, eliminableAt) | Replace match jobs. Either holder proves. Holder of the longer clock may win by timeout. Everyone installs elimination | prove_state_transition at split(baseCycle + (pos << log2Stride)), plus the held claim's root children for winLeafMatch. Timeout uses the root children of the longer-clock claim | Prove before min(d1, d2). Timeout in [min, max), absent when equal. Eliminate from max |
-| NewInnerTournament(h, C, one, two, f1, f2, descriptor, bondValue) | Cancel parent's three match jobs. Record C -> (emitter, h), populate C's context with the emitted descriptor and bond, watch C. Install initial parent.eliminateInnerTournament(C). Holders of one or two join C with its bond | commit_uarch_claim(input_index, period_index from C.baseCycle, {f1, f2}) | Join before C's joining deadline. Initial elimination from C's joining deadline |
+| NewInnerTournament(h, C, one, two, f1, f2, descriptor, bondValue) | Cancel parent's three match jobs. Record C -> (emitter, h), populate C's context with the emitted descriptor and bond, watch C. Install initial parent.eliminateInnerTournament(C). Holders of one or two join C with its bond | commit_uarch_claim(epoch_input_offset, input_period_offset from C.baseCycle, {f1, f2}) | Join before C's joining deadline. Initial elimination from C's joining deadline |
 | MatchDeleted(h, one, two, reason, winner) | Cancel match jobs and linked child tournament's propagation/elimination. Preserve its bond recovery | None | Immediate |
 | StandingChanged(n, d, pc, resultAt, expiresAt), child tournament C of P | Replace C's result group. With n > 0 install no result work. With n = 0 and d nonzero, holder of pc propagates, everyone eliminates at expiry, claimer(d) recovers. With n = 0 and d zero, everyone eliminates at resultAt | Propagation uses the root children of pc for P.winInnerTournament(C, children). Elimination and recovery need no computation | Propagate in [resultAt, expiresAt). Eliminate from expiresAt, or resultAt with no candidate. Recover from resultAt |
 | StandingChanged(n, d, 0, resultAt, 0), root tournament R of epoch e | Replace R's result group. With n = 0, own(d) installs the stage job only if the winner's final state satisfies MachineValidityProof. claimer(d) independently installs the recover job. Report a terminal winner without scheduling staging. Otherwise install no transaction jobs | prove_outputs_merkle_root for staging and the final-state validity check | From resultAt |
@@ -258,17 +280,17 @@ The bridge decodes them with evmu's big-integer type and passes the player only
 split coordinates that fit.
 
 ```text
-input_index             = cycle >> 68
-mcycle_in_input         = (cycle >> 20) & (2^48 - 1)
-period_index            = mcycle_in_input >> log2_period
+epoch_input_offset      = cycle >> 68
+input_mcycle_offset     = (cycle >> 20) & (2^48 - 1)
+input_period_offset     = input_mcycle_offset >> log2_period
 state_transition_offset =
-    ((mcycle_in_input & (2^log2_period - 1)) << 20) |
+    ((input_mcycle_offset & (2^log2_period - 1)) << 20) |
     (cycle & (2^20 - 1))
 ```
 
 Tree node requests pass the event's position and height unchanged. The
-transition request is `prove_state_transition(input_index, period_index,
-state_transition_offset)`.
+transition request is `prove_state_transition(epoch_input_offset,
+input_period_offset, state_transition_offset)`.
 
 ### A tick
 
@@ -415,38 +437,48 @@ claim can no longer enter the epoch.
 
 ## Anomalies
 
-A player reports what it observes but cannot fix. Each anomaly has a kind and a
-message that says where, such as `at input 3`. By default the player prints
+The player, the listener and the bridge report what they observe but cannot
+fix. Each anomaly is a table with its `kind`, a `detail` that describes it, and
+the fields of its kind. The three report to the epoch's reporter, which crisium
+creates before the player, since a player reports while it creates or reopens its
+epoch, and passes to the player in its `reporter` option and to the listener,
+which passes it to the bridge. Each layer gives only the context it owns. The
+player and the listener give the input by its offset in the epoch, as
+`epoch_input_offset`, and the bridge gives the tournament's address, as
+`tournament`. The reporter adds the `label` and the `epoch_number`, replaces
+`epoch_input_offset` with the input's index in the application, `input_index`,
+and composes the `message` from them,
+such as `at epoch 7, input 1042: <detail>`. By default it prints
 `<label>: <kind> <message>` to stderr. With `--anomaly-handler=MODULE`, crisium
 loads the Lua module `MODULE` through `LUA_PATH`. The module returns a function,
-and the player calls it with the kind and the message instead of printing,
-including while creating or reopening an epoch. Player constructors accept an
-optional final `anomaly_handler` argument so these startup reports reach it.
-The handler runs synchronously, so it must return quickly and hand slow work to
-another process. If it raises an error, the player prints the anomaly with the
-error, and continues.
+and the reporter calls it with the anomaly instead of printing. The handler runs
+synchronously, so it must return quickly and hand slow work to another process.
+If it raises an error, the reporter prints the anomaly with the error, and the
+layer that reported continues.
 
-| Kind | Meaning |
-| --- | --- |
-| `outputs_merkle_root_mismatch` | The outputs Merkle root the machine wrote when it accepted an input differs from the root built from the outputs it emitted, or a checkpoint's root differs from its outputs frontier |
-| `oversized_output` | An output declared a length larger than the TX buffer |
-| `delegate_call_voucher` | An emitted output starts with the four-byte selector of `DelegateCallVoucher(address,bytes)`. Reports the zero-based input offset within the epoch and output offset within that input. Only the prefix is checked, so malformed arguments also report. Emission is reported even if the input later rejects; proof replay and reopening completed inputs do not repeat it. Re-execution of an interrupted input can report again |
-| `execution_stopped` | The machine halted, reached its cycle limit, or yielded an exception or an unexpected manual reason. Reported with the input offset and cause when the epoch first stops, and once on each reopening of a stopped epoch without the original input or cause. Later skipped inputs and proof replay do not repeat the report; the player continues defending its claim |
-| `uarch_claim_failed` | Building a uarch claim failed during replay, storage, RPC operations or uarch execution. The player reports the failure once per period and retries on subsequent requests. A successful construction clears the reporting state |
-| `staging_proof_failed` | The winning state's outputs Merkle root validity proof failed local validation. Reports the epoch, tournament and failure before the existing terminal stop |
-| `transition_verification_mismatch` | Native verification and Solidity simulation at the canonical observed block disagree on acceptance of a leaf proof. Reports the epoch, tournament, block, both decisions, expected state and native result before the existing assertion stops execution. RPC failures and rejected observations are not classified as disagreements |
-| `falling_behind` | More inputs are pending than the gap between the machine cache's boundaries |
-| `unjoined_claim` | A tournament's joining window closed without the player's commitment |
-| `conflicting_claim` | An observed `CommitmentJoined` differs from the locally computed commitment. Validators and sentinels report the tournament and both commitments, even if the local claim can no longer join. Reported once per join log per process; a replacement log after a reorg or a restart can report again |
-| `sentry_claim_mismatch` | A registered sentry's `SentryClaim` for this consensus and epoch differs from the locally computed final machine state. Validators and sentinels report the epoch, sentry address, and both hashes once per claim log per process, even if the local claim did not join. A replacement log after a reorg or a restart can report again |
-| `sentry_claim_missing` | A sentinel observes an unsettled epoch staged for at least `--warning-blocks` blocks and a registered sentry has not claimed. Reports the epoch, sentry ID and current address once per staging log and sentry ID per process. A replacement staging log after a reorg or a restart can report again |
-| `staged_tournament_result_mismatch` | An observed `EpochStaged` has a machine-state hash or outputs Merkle root that differs from local execution. Reports the epoch and compared hashes once per staging log per process, including after restart, even if the local claim did not join. A replacement staging log after a reorg can report again |
-| `fee_ceiling` | A pending transaction reached the fee ceiling, and keeps its nonce |
-| `insufficient_funds` | The account cannot pay a transaction's value or its value plus gas at the fee cap |
-| `deadline_near` | A sentinel's expected action, such as the honest commitment's answer to a match, is still missing and its window ends within the warning blocks |
-| `missed_deadline` | A sentinel's expected action is still missing and its window closed |
-| `stalled_action` | A sentinel's expected action without a window, such as staging a won result, has been due for the warning blocks |
-| `lost_match` | A match of the locally computed commitment was deleted with its opponent as the winner, or with both eliminated. Validators and sentinels report the tournament, commitment and outcome once per deletion log per process, even if the missed move's window closed between observations. A replacement deletion log after a reorg or a restart can report again |
+| Kind | Meaning | Fields |
+| --- | --- | --- |
+| `outputs_merkle_root_mismatch` | The outputs Merkle root the machine wrote when it accepted an input differs from the root built from the outputs it emitted, or a checkpoint's root differs from its outputs frontier | `input_index` or `epoch_boundary` (`start` or `end`), `outputs_merkle_root`, `outputs_frontier_root_hash` |
+| `oversized_output` | An output declared a length larger than the TX buffer | `input_index`, `input_output_offset` |
+| `delegate_call_voucher` | An emitted output starts with the four-byte selector of `DelegateCallVoucher(address,bytes)`. The output is numbered from zero within its input. Only the prefix is checked, so malformed arguments also report. Emission is reported even if the input later rejects; proof replay and reopening completed inputs do not repeat it. Re-execution of an interrupted input can report again | `input_index`, `input_output_offset` |
+| `execution_stopped` | The machine halted, reached its cycle limit, or yielded an exception or an unexpected manual reason. Reported when the epoch first stops, and once on each reopening of a stopped epoch without the original input or cause. Later skipped inputs and proof replay do not repeat the report; the player continues defending its claim | `input_index` and `cause`, except on reopening |
+| `uarch_claim_failed` | Building a uarch claim failed during replay, storage, RPC operations or uarch execution. The player reports the failure once per period and retries on subsequent requests. A successful construction clears the reporting state | `input_index`, `input_period_offset`, `error` |
+| `staging_proof_failed` | The winning state's outputs Merkle root validity proof failed local validation. Reported before the existing terminal stop | `tournament`, `error` |
+| `transition_verification_mismatch` | Native verification and Solidity simulation at the canonical observed block disagree on acceptance of a leaf proof. Reported before the existing assertion stops execution. RPC failures and rejected observations are not classified as disagreements | `tournament`, `block_hash`, `native_accepted`, `solidity_accepted`, `expected_final_state_hash`, and `obtained_final_state_hash` or `error` |
+| `falling_behind_inputs` | The oldest input the player has not yet run was delivered to it at least `--backlog-blocks` blocks before the tip. The input is the oldest pending one. Reported once each time the player falls behind. A relaunch delivers the inputs again, so the replay that follows counts from the relaunch | `input_index`, `pending_input_count`, `waited_blocks` |
+| `falling_behind_dispute` | A call from the bridge to the player has run for at least the tournament's budget, in blocks, since the tip at which it started. Building a commitment has the commitment budget, and computing a move the response budget, both read from the tournament factory. Reported once per call | `event_handler_name`, `elapsed_blocks`, `budget` |
+| `unjoined_claim` | A tournament's joining window closed without the player's commitment | `tournament`, `local_commitment`, `deadline_block` |
+| `conflicting_claim` | An observed `CommitmentJoined` differs from the locally computed commitment. Validators and sentinels report it even if the local claim can no longer join. Reported once per join log per process; a replacement log after a reorg or a restart can report again | `tournament`, `commitment`, `final_state_hash`, `submitter`, `local_commitment`, `local_final_state_hash` |
+| `sentry_claim_mismatch` | A registered sentry's `SentryClaim` for this consensus and epoch differs from the locally computed final machine state. Validators and sentinels report it once per claim log per process, even if the local claim did not join. A replacement log after a reorg or a restart can report again | `sentry_address`, `final_state_hash`, `local_final_state_hash` |
+| `sentry_claim_missing` | A sentinel observes an unsettled epoch whose seal became final at least `--backlog-blocks` blocks plus one response budget of level 0 ago, and a registered sentry has not claimed. Reported with the sentry's current address once per sentry ID per process. A restart can report again | `sentry_address`, `sentry_id` |
+| `staged_tournament_result_mismatch` | An observed `EpochStaged` has a machine-state hash or outputs Merkle root that differs from local execution. Reported once per staging log per process, including after restart, even if the local claim did not join. A replacement staging log after a reorg can report again | `staged_final_state_hash`, `staged_outputs_merkle_root`, `local_final_state_hash`, `local_outputs_merkle_root` (absent when unavailable) |
+| `fee_ceiling` | A pending transaction reached the fee ceiling, and keeps its nonce | `nonce` |
+| `insufficient_funds` | The account cannot pay a transaction's value or its value plus gas at the fee cap | `nonce`, `needed`, `available` |
+| `action_overdue` | A sentinel's expected join or move of the honest commitment is still missing past the budget Dave's clocks give it since it became due. Reported once per action | `tournament`, `action`, `due_block`, `budget` |
+| `deadline_near` | A sentinel's expected action, such as the honest commitment's answer to a match, is still missing and its window ends within the warning blocks | `tournament`, `action`, `deadline_block` |
+| `missed_deadline` | A sentinel's expected action is still missing and its window closed, including a join of the honest commitment whose window closed without it | `tournament`, `action`, `deadline_block` |
+| `stalled_action` | A sentinel's expected action without a window, such as staging a won result, has been due for the warning blocks | `tournament`, `action`, `due_block` |
+| `lost_match` | A match of the locally computed commitment was deleted with its opponent as the winner, or with both eliminated. Validators and sentinels report it once per deletion log per process, even if the missed move's window closed between observations. A replacement deletion log after a reorg or a restart can report again | `tournament`, `local_commitment`, `outcome` (`lost` or `eliminated`) |
 
 The fatal proof reports are delivered once per job per process. Restarting can
 report the same failure again. Reporting preserves the verification checks and
@@ -466,9 +498,61 @@ reporting uses the sentry registry and epoch voting bitmap at the observation's
 block hash, after the configured confirmation policy. Address rotation preserves
 the sentry ID and any vote already submitted under it. A late claim stops being
 missing, and settled epochs or deployments without sentries produce no missing
-claim reports. `--warning-blocks` is a monitoring threshold starting at
-`EpochStaged`, not a contract deadline for sentry claims. These reports do not
-submit sentry claims.
+claim reports. A sentry can claim from the seal, and an honest one claims soon
+after the seal is final, since its claim is built while the inputs arrive. A
+sentinel expects each claim within `--backlog-blocks` blocks plus one response
+budget of level 0 after the seal became final, which it takes as the seal's
+block plus the blocks between the tip and the finalized block. That is a
+monitoring threshold, not a contract deadline for sentry claims. These reports
+do not submit sentry claims.
+
+With `--sentry`, a validator whose account is a registered sentry submits the
+sentry claim itself. Once it has computed the root claim, each observation of an
+unsettled epoch reads its account's sentry ID at the observation's block hash, so
+a rotation of the address takes effect at the next observation. While no
+`SentryClaim` of that ID for the epoch is observed, it submits `submitSentryClaim`
+with the root claim's final machine state. It does so even when the root join's
+window closed without its join. The contract accepts the claim from the seal
+until the settlement, but once a staged result is past its claim staging period
+it can be accepted without the claim, so the claim's window ends there. When
+every sentry agrees with the staged result, which the consensus reports through
+`canAcceptStagedTournamentResult`, acceptance is due at the staging block instead
+of after the claim staging period, for a validator and for a sentinel's
+expectations alike.
+
+A sentinel also expects each join and move of the honest commitment within the
+budget Dave's clocks give it, read from the tournament factory. A move is due
+from the match event that calls for it and has the response budget of its
+level. An inner join is due from the inner tournament's creation, and first
+builds its commitment, so it has the commitment budget plus the response budget
+of its level. The root join is due once the seal is final and has the same
+budget as a sentry's claim. A join or a move still missing past its budget is
+reported as `action_overdue`, long before its window closes.
+
+## Outputs
+
+With `--output-handler=MODULE`, crisium loads the Lua module `MODULE` through
+`LUA_PATH`, and the reporter calls the function it returns with each output of
+each accepted input, as a table:
+
+| Field | Meaning |
+| --- | --- |
+| `label` | crisium's `--label` |
+| `epoch_number` | The epoch of the input |
+| `input_index` | The input's index in the application |
+| `input_output_offset` | The output's position among the outputs of its input, from zero |
+| `output_index` | The output's index in the application's outputs tree, which `executeOutput` takes. Absent when the player has no outputs frontier, because the template commits to outputs and the checkpoint of epoch 0 was stored without `--outputs-frontier` |
+| `output_data` | The output, in hex |
+
+The player reports the outputs once the input is accepted, as it adds them to
+its outputs frontier. The outputs of a rejected input never become executable,
+so the handler does not receive them. Proof replay and reopening completed
+inputs do not report them again. An input that runs again after crisium stopped
+in its middle can report them again. The handler runs synchronously, inside
+crisium's pass, which it delays. Analyze each output in the handler, unless
+sending it to another process takes less time than the analysis would. If the
+handler raises an error, the reporter prints it with the output's epoch, input
+and offset, and the player continues.
 
 ## Current limits
 

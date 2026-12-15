@@ -7,6 +7,8 @@ local command = require("crisium.command")
 local rpc_client = require("crisium.rpc")
 local eth = require("crisium.ethereum")
 local socket = require("socket")
+local http = require("socket.http")
+local ltn12 = require("ltn12")
 local prt = require("crisium.player")
 local bridge = require("crisium.bridge")
 local initial_hash = assert(arg[1], "missing template hash")
@@ -27,7 +29,7 @@ local test_restart = os.getenv("PRT_TEST_RESTART") == "yes"
 local test_sentinel = os.getenv("PRT_TEST_SENTINEL") or "no"
 local sentinel_drills = {
     no = {},
-    ["stop-honest"] = { "deadline_near", "missed_deadline" },
+    ["stop-honest"] = { "action_overdue", "deadline_near", "missed_deadline" },
     ["stop-cleanup"] = { "stalled_action" },
 }
 local expected_reports = assert(sentinel_drills[test_sentinel], "unknown sentinel drill: " .. test_sentinel)
@@ -39,12 +41,6 @@ assert(test_sentinel ~= "stop-honest" or mode ~= "smoke", "stop-honest needs an 
 -- and the demo's inputs pay a different priority fee, so a run repeats exactly.
 assert(miner:rpc("anvil_setBlockTimestampInterval", { 12 }))
 local deploy = require("deploy")
-local deployment = deploy.deploy(chain, initial_hash)
-assert(miner:rpc("evm_setAutomine", { false }))
-local signer = deploy.signer
-local deployer, abi = deployment.deployer, deployment.abi
-local factory, input_box = deployment.factory, deployment.input_box
-local app, consensus, staging_period = deployment.app, deployment.consensus, deployment.staging_period
 -- Each player signs with the same account in every epoch, so its journal follows one account.
 local SIGNER_INDICES = {
     vandal = 1,
@@ -57,11 +53,19 @@ local SIGNER_INDICES = {
     vandal_2 = 8,
 }
 -- The account of every player, and the player each account belongs to.
+local signer = deploy.signer
 local signers, labels = {}, {}
 for label, index in pairs(SIGNER_INDICES) do
     signers[label] = signer(index)
     labels[signers[label].address] = label
 end
+-- The honest validator is the application's only sentry, so every epoch it settles needs its sentry claim, and
+-- the sentinel expects it
+local deployment = deploy.deploy(chain, initial_hash, { signers.honest.address })
+assert(miner:rpc("evm_setAutomine", { false }))
+local deployer, abi = deployment.deployer, deployment.abi
+local factory, input_box = deployment.factory, deployment.input_box
+local app, consensus, staging_period = deployment.app, deployment.consensus, deployment.staging_period
 fs.write_file(
     json.encode({
         factory = factory,
@@ -128,11 +132,26 @@ local function read_pid(player)
     local path = "players/" .. player.label .. "/pid"
     return fs.exists(path) and fs.read_file(path):gsub("%s+$", "") or nil
 end
--- Statuses are progress reports, not run artifacts, so they live in the container's own
--- filesystem, where replacing one by a rename is atomic for its readers.
-local status_directory = fs.create_temporary_directory(os.getenv("TMPDIR") or "/tmp", "cartesi-prt-")
-local function get_status_path(player)
-    return status_directory .. "/" .. player.label .. ".json"
+-- Every player connects to the demo's Unix-domain socket, names itself, and sends its status after every
+-- pass. Statuses are progress reports, not run artifacts, so the socket lives in the container's own
+-- filesystem.
+local status_path = fs.create_temporary_directory(os.getenv("TMPDIR") or "/tmp", "cartesi-prt-") .. "/status"
+local status_server = assert(require("socket.unix").stream())
+assert(status_server:bind(status_path))
+assert(status_server:listen(#players))
+status_server:settimeout(0)
+-- Every player also answers health checks on a port of its own. The system picks the ports among the free ones,
+-- and the probes that hold them stay open until every port is picked, so no two players get the same port.
+do
+    local probes = {}
+    for _, player in ipairs(players) do
+        local probe = assert(socket.bind("127.0.0.1", 0))
+        probes[#probes + 1] = probe
+        player.port = select(2, probe:getsockname())
+    end
+    for _, probe in ipairs(probes) do
+        probe:close()
+    end
 end
 fs.create_directory("players")
 for index, player in ipairs(players) do
@@ -153,24 +172,32 @@ for index, player in ipairs(players) do
         "--cleanup=" .. (player.cleanup or "yes"),
         "--input-policy=" .. tostring(input_policy),
         "--dispute-policy=" .. tostring(dispute_policy),
-        "--status-file=" .. get_status_path(player),
+        "--status-socket=" .. status_path,
+        "--health-check-address=127.0.0.1:" .. player.port,
         "--ws=" .. rpc_url:gsub("^http", "ws"),
     }
     if player.mode ~= "sentinel" then
-        local account = assert(signers[player.label], "player has no account")
+        -- The honest validator signs with the mnemonic the wallets come from, and the others with their
+        -- keystores, so both kinds of account sign disputes.
+        local wallet_index = assert(SIGNER_INDICES[player.label], "player has no account")
+        local account = player.label == "honest"
+                and { "--mnemonic=wallets/mnemonic", "--mnemonic-index=" .. wallet_index }
+            or { "--keystore=wallets/player-" .. wallet_index, "--password-file=wallets/password" }
+        table.move(account, 1, 2, #arguments + 1, arguments)
         table.move({
-            "--keystore=" .. account.keystore,
-            "--password-file=" .. account.password_file,
             "--bump-blocks=" .. (os.getenv("PRT_FEE_BUMP_BLOCKS") or "3"),
             "--bump-percent=" .. (os.getenv("PRT_FEE_BUMP_PERCENT") or "15"),
             "--max-fee=" .. (os.getenv("PRT_MAX_FEE_PER_GAS") or "100000000000"),
             -- Above Anvil's suggested 1 gwei, which the demo's inputs pay, by the player's own amount
             "--min-priority-fee=" .. (1000000000 + index),
             "--max-priority-fee=" .. (os.getenv("PRT_MAX_PRIORITY_FEE_PER_GAS") or "10000000000"),
-        }, 1, 7, #arguments + 1, arguments)
+        }, 1, 5, #arguments + 1, arguments)
         if player.player then
             arguments[#arguments + 1] = "--player=" .. player.player
         end
+        -- Every validator would claim as a sentry, but only the honest one is registered, so the others claim
+        -- nothing
+        arguments[#arguments + 1] = "--sentry"
     end
     local supervisor = command.run({
         "sh",
@@ -187,60 +214,127 @@ for index, player in ipairs(players) do
     supervisors[#supervisors + 1] = supervisor:gsub("%s+$", "")
 end
 
-local function read_status(player)
-    local path = get_status_path(player)
-    if not fs.exists(path) then
-        return nil
+-- The connection of each running player, the player of each connection, and the last status each running
+-- player sent. A player is relaunched only if it exits, which closes its connection and fails the run, so
+-- the demo drops a connection itself before it kills that player.
+local connections, connection_labels, statuses_by_label, stopped = {}, {}, {}, {}
+local function drop_connection(label)
+    local connection = connections[label]
+    if connection then
+        connection:close()
+        connections[label], connection_labels[connection], statuses_by_label[label] = nil, nil, nil
     end
-    local status, _, err = json.decode(fs.read_file(path))
-    return assert(status, err)
+end
+
+-- Lines arrive whole, since each player sends each of them at once
+local STATUS_LINE_TIMEOUT = 10
+
+-- Accepts new connections and reads the lines that arrive within the timeout. The first line of a
+-- connection names its player, and each later line is that player's latest status.
+local function receive_statuses(timeout)
+    local sockets = { status_server }
+    for connection in pairs(connection_labels) do
+        sockets[#sockets + 1] = connection
+    end
+    for _, ready in ipairs((socket.select(sockets, nil, timeout))) do
+        if ready == status_server then
+            local connection = status_server:accept()
+            if connection then
+                connection:settimeout(STATUS_LINE_TIMEOUT)
+                connection_labels[connection] = false
+            end
+        else
+            local line, err = ready:receive("*l")
+            local label = connection_labels[ready]
+            assert(line or err == "closed", "status read failed: " .. tostring(err))
+            assert(line, tostring(label or "a player") .. " exited; see players/" .. tostring(label) .. "/log.txt")
+            local message = assert(json.decode(line))
+            if not label then
+                label = message.label
+                assert(not connections[label], label .. " connected twice")
+                connections[label], connection_labels[ready] = ready, label
+            else
+                assert(not message.terminal, label .. ": " .. tostring(message.terminal))
+                statuses_by_label[label] = message
+            end
+        end
+    end
+end
+
+-- How long the demo waits for an answer to a single health check
+local HEALTH_CHECK_TIMEOUT = 0.5
+
+-- The code of the player's answer to a health check of the path, or nil if it does not answer in time
+local function check_health(player, path)
+    local _, code = http.request({
+        url = "http://127.0.0.1:" .. player.port .. path,
+        sink = ltn12.sink.null(),
+        create = function()
+            local tcp = socket.tcp()
+            tcp:settimeout(HEALTH_CHECK_TIMEOUT)
+            return tcp
+        end,
+    })
+    return math.type(code) == "integer" and code or nil
+end
+
+-- Only the demo mines, so the tip stays put while it waits
+local STATUS_TIMEOUT = 600
+
+-- A player answers /livez with 200, and an unknown path with 404. The sentinel, which no drill stops, is
+-- checked once, when every player first follows the chain. It answers between its turns, so a check that times
+-- out is repeated.
+local health_paths_checked = false
+local function check_health_paths()
+    local sentinel = players[#players]
+    local deadline = socket.gettime() + STATUS_TIMEOUT
+    for path, expected in pairs({ ["/livez"] = 200, ["/unknown"] = 404 }) do
+        local code = check_health(sentinel, path)
+        while not code do
+            assert(socket.gettime() < deadline, "the sentinel does not answer health checks")
+            code = check_health(sentinel, path)
+        end
+        assert(code == expected, path .. " answered " .. code .. " instead of " .. expected)
+    end
+    health_paths_checked = true
 end
 
 -- Waits until every player has passed over the current tip without publishing. It returns their
--- statuses and the earliest block any of them needs. It reads only the statuses until they agree
--- on a tip, then asks the node whether that tip is still current. A player is relaunched only if
--- it exits, which fails the run.
-local pids, killed, stopped = {}, {}, {}
+-- statuses and the earliest block any of them needs. It fails when a player exits, or when some player
+-- has not passed the tip within the timeout.
 local function await_players()
+    local _, tip_hash = chain:head()
+    local deadline = socket.gettime() + STATUS_TIMEOUT
     while true do
-        local tip_hash
-        local statuses, next_block = {}, nil
+        local statuses, next_block, waiting = {}, nil, {}
         for _, player in ipairs(players) do
-            if stopped[player.label] then
-                goto continue
+            if not stopped[player.label] then
+                local status = statuses_by_label[player.label]
+                if not status or status.tip_hash ~= tip_hash or status.published or status.retry then
+                    waiting[#waiting + 1] = player.label
+                else
+                    statuses[player.label] = status
+                    if status.next_block then
+                        next_block = math.min(next_block or status.next_block, status.next_block)
+                    end
+                end
             end
-            local pid = read_pid(player)
-            -- A player killed on purpose counts as absent until its supervisor relaunches it.
-            if pid == killed[player.label] then
-                pid = nil
-            end
-            pids[player.label] = pids[player.label] or pid
-            assert(
-                not pid or pid == pids[player.label],
-                player.label .. " exited; see players/" .. player.label .. "/log.txt"
-            )
-            local status = pid and read_status(player)
-            tip_hash = tip_hash or (status and status.tip_hash)
-            if not status or status.tip_hash ~= tip_hash or status.published or status.retry then
-                statuses = nil
-                break
-            end
-            assert(not status.terminal, player.label .. ": " .. tostring(status.terminal))
-            statuses[player.label] = status
-            if status.next_block then
-                next_block = math.min(next_block or status.next_block, status.next_block)
-            end
-            ::continue::
         end
-        if statuses and select(2, chain:head()) == tip_hash then
+        if #waiting == 0 then
+            if not health_paths_checked then
+                check_health_paths()
+            end
             return statuses, next_block
         end
-        socket.sleep(0.02)
+        local remaining = deadline - socket.gettime()
+        assert(remaining > 0, "no pass over " .. tip_hash .. " from " .. table.concat(waiting, ", "))
+        receive_statuses(remaining)
     end
 end
 
 -- With PRT_TEST_RESTART=yes, the honest player is killed once at each restart point, as a crash would
--- end it. Its last status is removed, so the orchestrator waits for its relaunched process to pass.
+-- end it. Its connection and last status are dropped, so the orchestrator waits for its relaunched process
+-- to connect and pass.
 local restarts = {}
 local function restart_honest(point)
     if not test_restart or restarts[point] then
@@ -248,28 +342,30 @@ local function restart_honest(point)
     end
     local honest = players[1]
     local pid = assert(read_pid(honest), "the honest player has no process")
+    drop_connection(honest.label)
     command.run({ "kill", "-9", pid })
-    killed[honest.label], pids[honest.label], restarts[point] = pid, nil, true
-    if fs.exists(get_status_path(honest)) then
-        fs.remove_file(get_status_path(honest))
-    end
+    restarts[point] = true
     io.stderr:write("Killed the honest player ", point, ".\n")
     return true
 end
 
 -- With PRT_TEST_SENTINEL=stop-honest, the honest player and its supervisor are stopped for good, and the
 -- orchestrator no longer waits for it.
+-- The tip at which the stop-honest drill stopped the honest player, if it did
+local honest_stop_block
 local function stop_honest()
     local honest = players[1]
     if test_sentinel ~= "stop-honest" or stopped[honest.label] then
         return
     end
+    drop_connection(honest.label)
     try_kill(supervisors[1])
     local pid = read_pid(honest)
     if pid then
         try_kill("-9", pid)
     end
     stopped[honest.label] = true
+    honest_stop_block = chain:head()
     io.stderr:write("Stopped the honest player for good.\n")
     return true
 end
@@ -429,16 +525,19 @@ local function check_dispute(session, snapshot, winner)
 end
 
 -- Checks the anomalies a player reported, which the default anomaly handler prints as lines of the form
--- "<label>: <kind> <message>". Anomaly kinds are lowercase words joined by underscores. The player must
--- report every conflicting claim, against the honest claim of its tournament, and nothing else. A player
--- reports a claim once per log that joins it and per process, so a reorg or a restart may repeat a report.
+-- "<label>: <kind> <message>", where the message starts with where the anomaly occurred. Anomaly kinds are
+-- lowercase words joined by underscores. The player must report every conflicting claim, against the honest claim
+-- of its tournament, and nothing else. A player reports a claim once per log that joins it and per process, so a
+-- reorg or a restart may repeat a report.
 local function check_reports(label, repeats)
     local seen = {}
     for line in fs.read_file("players/" .. label .. "/log.txt"):gmatch("[^\n]+") do
         local kind = line:match("^" .. label .. ": ([a-z_]+) ")
         if kind then
-            local tournament, observed, computed =
-                line:match(": conflicting_claim at (0x%x+): observed (0x%x+), locally computed (0x%x+)$")
+            local tournament, observed, computed = line:match(
+                ": conflicting_claim at epoch %d+, tournament (0x%x+): (0x%x+) ending in 0x%x+ by 0x%x+, "
+                    .. "locally computed (0x%x+) ending in 0x%x+$"
+            )
             assert(tournament, label .. " reported an unexpected anomaly: " .. line)
             local key = tournament:lower() .. ":" .. observed:lower()
             assert(conflicts[key], label .. " reported a claim that does not conflict: " .. line)
@@ -456,13 +555,21 @@ end
 local try_mine = util.protect(function(blocks)
     return miner:rpc("anvil_mine", { string.format("0x%x", blocks) })
 end)
+-- A player can start a pass on any block of a step, since every block's header is pushed to it. A real chain
+-- grows by a block or so during a pass, so the demo mines at most this many blocks before the players have
+-- observed them: anvil's safe block, which lags the latest by 32, and its finalized block, which lags it by
+-- 64, then never pass a tip a player sampled earlier in its pass, and the state of every block it observed
+-- stays within the 256 blocks anvil keeps (--prune-history in demo.sh).
+local MINING_STEP_BLOCKS = 32
+
 -- The transactions sent since the last block go into a block of their own, so every player observes them before
--- the demo skips ahead. Each caller waits for the players and mines again until it reaches its block.
+-- the demo skips ahead. Each caller waits for the players and mines again until it reaches its block. A longer
+-- skip goes in steps, and the players observe each one.
 local function mine_to(number)
     local tip = chain:head()
-    if number > tip then
+    while number > tip do
         local pending = tonumber(assert(chain:rpc("txpool_status", {})).pending)
-        local blocks = pending > 0 and 1 or number - tip
+        local blocks = pending > 0 and 1 or math.min(number - tip, MINING_STEP_BLOCKS)
         local start = socket.gettime()
         local result, failure = try_mine(blocks)
         assert(
@@ -476,6 +583,13 @@ local function mine_to(number)
                 tostring(type(failure) == "table" and json.encode(failure) or failure)
             )
         )
+        if pending > 0 then
+            return
+        end
+        tip = tip + blocks
+        if tip < number then
+            await_players()
+        end
     end
 end
 
@@ -656,6 +770,18 @@ local function play(session)
                 )
                 -- The settled result is the honest player's, so the winner holds the honest claim
                 check_dispute(session, snapshot, assert(standing, "the settled root has no winner").dangling)
+                -- The honest validator, the only sentry, claimed the settled machine, so the staged result was
+                -- accepted before the claim staging period ended
+                local sentry_claim = assert(snapshot.sentry_claims[1], "the honest sentry did not claim the epoch")
+                assert(
+                    sentry_claim.postEpochMachineStateHash == snapshot.settled.initialMachineStateHash,
+                    "the honest sentry claimed another machine"
+                )
+                assert(
+                    eth.small(snapshot.settled.log.blockNumber) - eth.small(snapshot.staged.log.blockNumber)
+                        < staging_period,
+                    "the staged result waited the claim staging period"
+                )
                 io.stderr:write(
                     "Epoch ",
                     session.epoch,
@@ -716,6 +842,18 @@ end
 
 -- A drill ends as soon as the sentinel has reported what it expects
 local function drill_done()
+    -- The honest player makes each join and move within its budget while it runs, so an action can only be
+    -- overdue after the drill stopped it
+    for line in fs.read_file("players/sentinel/log.txt"):gmatch("[^\n]+") do
+        local due_block, budget =
+            line:match("^sentinel: action_overdue .*: due since block (%d+), past its budget of (%d+)")
+        if due_block then
+            assert(
+                honest_stop_block and tonumber(due_block) + tonumber(budget) > honest_stop_block,
+                "the sentinel reported an action of the running honest player as overdue: " .. line
+            )
+        end
+    end
     print(
         "PRT_TEST_SENTINEL="
             .. test_sentinel

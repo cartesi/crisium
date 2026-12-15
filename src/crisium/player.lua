@@ -25,6 +25,8 @@ local hash_tree = require("cartesi.hash-tree")
 local fs = require("cartesi.filesystem")
 local util = require("cartesi.util")
 local durable_driver = require("crisium.durable-driver")
+local errors = require("crisium.errors")
+local fatal_assert, fatal_error = errors.fatal_assert, errors.fatal_error
 
 local remove_leftover_stored_machine = durable_driver.remove_leftover_stored_machine
 
@@ -40,6 +42,9 @@ local LOG2_MAX_MCYCLES_PER_ADVANCE_STATE = cartesi.ROLLUP_LOG2_MAX_MCYCLES_PER_A
 local LOG2_MAX_UARCH_CYCLES_PER_MCYCLE = cartesi.ROLLUP_LOG2_MAX_UARCH_CYCLES_PER_MCYCLE
 local UARCH_CYCLE_MAX = cartesi.UARCH_CYCLE_MAX
 local HTIF_YIELD_REASON_ADVANCE_STATE = cartesi.HTIF_YIELD_REASON_ADVANCE_STATE
+-- An mcycle bundle holds 2^LOG2_BUNDLE_MCYCLE_COUNT periods of one input. Opening it collects them again, which at
+-- 2^18 mcycles per period takes about a tenth of a second.
+local LOG2_BUNDLE_MCYCLE_COUNT = 8
 
 -- Protocol offsets are zero-based and scoped to their epoch, input, or period (mcycle boundaries are
 -- absolute). The epoch period offset and the state transition offset stay separate to fit in 64 bits.
@@ -68,6 +73,10 @@ local function new_geometry(log2_mcycles_per_period)
         - log2_mcycles_per_period
     local uarch_height = log2_mcycles_per_period + LOG2_MAX_UARCH_CYCLES_PER_MCYCLE
     assert(mcycle_height < 63 and uarch_height < 63, "claim leaf counts must fit in signed 64-bit integers")
+    assert(
+        log2_mcycles_per_period + LOG2_BUNDLE_MCYCLE_COUNT <= LOG2_MAX_MCYCLES_PER_ADVANCE_STATE,
+        "an mcycle bundle must fit in one input"
+    )
     return {
         log2_mcycles_per_period = log2_mcycles_per_period,
         mcycles_per_period = 1 << log2_mcycles_per_period,
@@ -92,11 +101,12 @@ end
 -- height, and queries below a bundle are answered by opening it.
 ------------------------------------------------------------
 
-local LOG2_BUNDLE_MCYCLE_COUNT = 4
 -- A uarch bundle is one whole mcycle, so a uarch claim stores one hash per mcycle.
 local LOG2_BUNDLE_UARCH_CYCLE_COUNT = LOG2_MAX_UARCH_CYCLES_PER_MCYCLE
-local LOG2_HASHES_PER_COLLECTION = 8
-local LOG2_ESTIMATED_UARCH_CYCLES_PER_MCYCLE = 10 -- assume about 1024 uarch cycles per mcycle
+-- A long computation pauses about every 5 seconds. The machine runs about 2^31 mcycles in that time, whether
+-- running plainly or collecting mcycle hashes, and about 2^9 mcycles collecting uarch hashes.
+local MCYCLES_PER_RUN_CHUNK = 1 << 31
+local MCYCLES_PER_UARCH_COLLECTION_CHUNK = 1 << 9
 local MAX_MCYCLES_PER_ADVANCE_STATE = 1 << LOG2_MAX_MCYCLES_PER_ADVANCE_STATE
 -- More input boundaries kept means fewer inputs replayed to reach a disputed one.
 local DEFAULT_MACHINE_CACHE_CAPACITY = 32
@@ -141,6 +151,27 @@ local function is_at_fixed_point(break_reason)
     return is_halted(break_reason) or is_yielded_manual(break_reason) or is_mcycle_overflow(break_reason)
 end
 
+-- Between bounded pieces of a long computation, yields to a caller that runs the player in a coroutine, so it
+-- can take turns with other work. Called outside a coroutine, the computation runs whole.
+local function pause()
+    if coroutine.isyieldable() then
+        coroutine.yield()
+    end
+end
+
+-- Runs the machine to mcycle_end in chunks of MCYCLES_PER_RUN_CHUNK, pausing between them, and returns the break
+-- reason of the run as a whole.
+local function run_in_chunks(machine, mcycle_end)
+    while true do
+        local chunk_end = usaturating_add(machine:read_reg("mcycle"), MCYCLES_PER_RUN_CHUNK, mcycle_end)
+        local break_reason = machine:run(chunk_end)
+        if not is_target_mcycle(break_reason) or chunk_end == mcycle_end then
+            return break_reason
+        end
+        pause()
+    end
+end
+
 local function is_rx_accepted(yield_reason)
     return yield_reason == cartesi.HTIF_YIELD_MANUAL_REASON_RX_ACCEPTED
 end
@@ -158,16 +189,6 @@ local function receive_cmio_request(machine)
     local cmd, reason, data = machine:receive_cmio_request()
     assert(cmd == cartesi.HTIF_YIELD_CMD_MANUAL or cmd == cartesi.HTIF_YIELD_CMD_AUTOMATIC, "unexpected yield command")
     return reason, data
-end
-
--- Returns the mcycle span of 2^LOG2_HASHES_PER_COLLECTION bundle roots (capped at MCYCLE_MAX), which
--- bounds the hashes one collection call holds.
-local function mcycle_hashes_collection_chunk_size(log2_period, log2_bundle_mcycle_count)
-    local log2_collection_chunk_size = log2_period + log2_bundle_mcycle_count + LOG2_HASHES_PER_COLLECTION
-    if log2_collection_chunk_size >= 64 then
-        return cartesi.MCYCLE_MAX
-    end
-    return 1 << log2_collection_chunk_size
 end
 
 -- The path of a name in an epoch directory, or nil for a player without one.
@@ -397,13 +418,12 @@ local function run_to_stop(builder, machine, mcycle_end, on_yield_automatic)
     end
 end
 
--- Push the output hashes of an accepted input and return whether their cumulative root is the one the
--- machine holds. Pending output hashes from other outcomes are discarded when the input driver returns.
-local function flush_pending_outputs(pending_output_hashes, outputs_frontier, outputs_merkle_root)
-    for _, output_hash in ipairs(pending_output_hashes) do
-        hash_tree.frontier_push_back(outputs_frontier, output_hash)
+-- Push the output hashes of an accepted input. Pending output hashes from other outcomes are discarded when the
+-- input driver returns.
+local function flush_pending_outputs(pending_outputs, outputs_frontier)
+    for _, output_data in ipairs(pending_outputs) do
+        hash_tree.frontier_push_back(outputs_frontier, keccak(output_data))
     end
-    return hash_tree.frontier_get_root_hash(outputs_frontier) == outputs_merkle_root
 end
 
 -- Delivers a posted input, recording the root a rejection reverts to. The machine and
@@ -445,7 +465,7 @@ local function new_null_computation_hash_builder()
         begin_epoch = noop,
         begin_input = noop,
         run = function(_, machine, mcycle_end)
-            return machine:run(mcycle_end)
+            return run_in_chunks(machine, mcycle_end)
         end,
         end_input = noop,
         end_epoch = noop,
@@ -556,6 +576,7 @@ local function mcycle_computation_hash_run(builder, machine, mcycle_end)
             collected.partial_bundle
         )
         mcycle_computation_hash_push_collected(builder, machine, collected)
+        pause()
     until not is_target_mcycle(collected.break_reason) or chunk_end == mcycle_end
     builder.mcycle_phase = collected.mcycle_phase
     builder.partial_bundle = collected.partial_bundle
@@ -583,7 +604,7 @@ local function new_mcycle_computation_hash_builder(log2_mcycles_per_period)
         height = height,
         bundle_height = LOG2_BUNDLE_MCYCLE_COUNT,
         log2_period = log2_mcycles_per_period,
-        collection_chunk_size = mcycle_hashes_collection_chunk_size(log2_mcycles_per_period, LOG2_BUNDLE_MCYCLE_COUNT),
+        collection_chunk_size = MCYCLES_PER_RUN_CHUNK,
         max_bundles_per_input = (1 << log2_periods_per_input) >> LOG2_BUNDLE_MCYCLE_COUNT,
         begin_epoch = mcycle_computation_hash_begin_epoch,
         begin_input = mcycle_computation_hash_begin_input,
@@ -596,15 +617,6 @@ end
 ------------------------------------------------------------
 -- Uarch computation hashes
 ------------------------------------------------------------
-
--- Returns an mcycle span of at least one that yields about 2^LOG2_HASHES_PER_COLLECTION hashes,
--- estimating each mcycle's execution bundles plus its halt and reset bundles.
-local function uarch_hashes_collection_chunk_size(log2_bundle_uarch_cycle_count)
-    local cycle_bundle_count = log2_bundle_uarch_cycle_count < LOG2_ESTIMATED_UARCH_CYCLES_PER_MCYCLE
-            and (1 << (LOG2_ESTIMATED_UARCH_CYCLES_PER_MCYCLE - log2_bundle_uarch_cycle_count))
-        or 1
-    return math.max(1, (1 << LOG2_HASHES_PER_COLLECTION) // (cycle_bundle_count + 2))
-end
 
 -- Append execution bundles, halt repetitions, and the reset-ending bundle for one mcycle.
 local function uarch_computation_hash_push_mcycle(builder, frontier, hashes, mcycle_hashes_begin, mcycle_hashes_end)
@@ -683,7 +695,7 @@ local function uarch_computation_hash_run(builder, machine, mcycle_end)
     local chunk_end = machine:read_reg("mcycle")
     if math.ult(chunk_end, builder.collection_mcycle_begin) then
         local wanted_mcycle = umin(mcycle_end, builder.collection_mcycle_begin)
-        local break_reason = machine:run(wanted_mcycle)
+        local break_reason = run_in_chunks(machine, wanted_mcycle)
         if not is_target_mcycle(break_reason) or wanted_mcycle ~= builder.collection_mcycle_begin then
             return break_reason
         end
@@ -694,6 +706,7 @@ local function uarch_computation_hash_run(builder, machine, mcycle_end)
         chunk_end = usaturating_add(chunk_end, builder.collection_chunk_size, mcycle_end)
         collected = machine:collect_uarch_cycle_root_hashes(chunk_end, builder.bundle_height, builder.revert_uarch_tail)
         builder:push_collected(collected)
+        pause()
     until not is_target_mcycle(collected.break_reason) or chunk_end == mcycle_end
     return collected.break_reason
 end
@@ -723,7 +736,7 @@ local function new_uarch_cycle_computation_hash_builder(log2_mcycles_per_period,
         height = height,
         input_period_offset = input_period_offset,
         bundle_height = LOG2_BUNDLE_UARCH_CYCLE_COUNT,
-        collection_chunk_size = uarch_hashes_collection_chunk_size(LOG2_BUNDLE_UARCH_CYCLE_COUNT),
+        collection_chunk_size = MCYCLES_PER_UARCH_COLLECTION_CHUNK,
         begin_epoch = uarch_computation_hash_begin_epoch,
         begin_input = uarch_computation_hash_begin_input,
         run = uarch_computation_hash_run,
@@ -908,13 +921,13 @@ function event_handler.commit_uarch_claim(self, epoch_input_offset, input_period
     if not tree then
         if not self.reported_uarch_failures[period_key] then
             self.reported_uarch_failures[period_key] = true
-            self:report_anomaly(
-                "uarch_claim_failed",
-                "at input %d, period %d: %s",
-                epoch_input_offset,
-                input_period_offset,
-                err
-            )
+            self.reporter:report_anomaly({
+                kind = "uarch_claim_failed",
+                detail = string.format("period %d: %s", input_period_offset, err),
+                epoch_input_offset = epoch_input_offset,
+                input_period_offset = input_period_offset,
+                error = tostring(err),
+            })
         end
         return "nothing"
     end
@@ -1110,8 +1123,9 @@ function player_meta.__index:new_machine_pair_at_epoch_input_offset(epoch_input_
 end
 
 -- Runs from an input boundary to the input mcycle offset or a fixed point, and returns the break
--- reason, the manual yield reason, and the input's base mcycle. With an outputs frontier, the outputs are
--- checked and stay local until acceptance, which pushes them to the frontier.
+-- reason, the manual yield reason, and the input's base mcycle. The epoch's own run passes "monitor_outputs" as
+-- the mode, and its outputs stay local until acceptance pushes them to the player's outputs frontier, if it has
+-- one, and reports each to the reporter. Replays pass no mode.
 -- A rejected input is reverted here. Callers commit a completed input once it no longer needs its snapshot.
 -- luacheck: push ignore self
 function player_meta.__index:run_to_input_mcycle_offset(
@@ -1120,32 +1134,44 @@ function player_meta.__index:run_to_input_mcycle_offset(
     epoch_input_offset,
     input_data,
     input_mcycle_offset,
-    outputs_frontier
+    mode
 )
     if input_mcycle_offset == 0 then
         return
     end
     local machine = pair.machine
+    assert(mode == nil or mode == "monitor_outputs", "unknown run mode")
+    local monitor_outputs = mode == "monitor_outputs"
     local input_mcycle_base = begin_input(builder, pair, epoch_input_offset, input_data)
-    local pending_output_hashes = {}
+    local pending_outputs = {}
     -- First four bytes of keccak256("DelegateCallVoucher(address,bytes)"). No ABI decoding is needed.
     local delegate_call_selector = "\x10\x32\x1e\x8b"
     local on_yield_automatic
-    if outputs_frontier then
+    if monitor_outputs then
         function on_yield_automatic(yield_reason, output_data)
             if is_tx_output(yield_reason) then
+                -- Outputs are numbered from 0 in each input
+                local input_output_offset = #pending_outputs
                 if machine:read_reg("htif_tohost_data") > CMIO_TX_BUFFER_LENGTH then
-                    self:report_anomaly("oversized_output", "at input %d", epoch_input_offset)
+                    self.reporter:report_anomaly({
+                        kind = "oversized_output",
+                        detail = string.format("output %d is larger than the tx buffer", input_output_offset),
+                        epoch_input_offset = epoch_input_offset,
+                        input_output_offset = input_output_offset,
+                    })
                 end
                 if output_data:sub(1, 4) == delegate_call_selector then
-                    self:report_anomaly(
-                        "delegate_call_voucher",
-                        "delegate-call voucher selector at input %d, output %d",
-                        epoch_input_offset,
-                        #pending_output_hashes
-                    )
+                    self.reporter:report_anomaly({
+                        kind = "delegate_call_voucher",
+                        detail = string.format(
+                            "output %d is a voucher with the delegate-call selector",
+                            input_output_offset
+                        ),
+                        epoch_input_offset = epoch_input_offset,
+                        input_output_offset = input_output_offset,
+                    })
                 end
-                pending_output_hashes[#pending_output_hashes + 1] = keccak(output_data)
+                pending_outputs[#pending_outputs + 1] = output_data
             end
         end
     end
@@ -1161,11 +1187,23 @@ function player_meta.__index:run_to_input_mcycle_offset(
     if is_rx_rejected(yield_reason) then
         pair:revert()
     else
-        if outputs_frontier and is_rx_accepted(yield_reason) then
-            -- The contracts read the outputs Merkle root from the first word of the tx buffer
-            local outputs_merkle_root = machine:read_memory(CMIO_TX_BUFFER_ADDRESS, WORD_SIZE)
-            if not flush_pending_outputs(pending_output_hashes, outputs_frontier, outputs_merkle_root) then
-                self:report_anomaly("outputs_merkle_root_mismatch", "at input %d", epoch_input_offset)
+        if monitor_outputs and is_rx_accepted(yield_reason) then
+            local outputs_frontier = self.outputs_frontier
+            -- The outputs tree holds the outputs of every epoch, so the first output's index is the leaf count
+            local first_output_index = outputs_frontier and hash_tree.frontier_get_leaf_count(outputs_frontier)
+            if outputs_frontier then
+                -- The contracts read the outputs Merkle root from the first word of the tx buffer
+                local outputs_merkle_root = machine:read_memory(CMIO_TX_BUFFER_ADDRESS, WORD_SIZE)
+                flush_pending_outputs(pending_outputs, outputs_frontier)
+                self:check_outputs_merkle_root(outputs_merkle_root, { epoch_input_offset = epoch_input_offset })
+            end
+            for index, output_data in ipairs(pending_outputs) do
+                self.reporter:report_output({
+                    epoch_input_offset = epoch_input_offset,
+                    input_output_offset = index - 1,
+                    output_index = first_output_index and first_output_index + index - 1,
+                    output_data = output_data,
+                })
             end
         end
         if is_rx_accepted(yield_reason) then
@@ -1330,19 +1368,9 @@ function player_meta.__index:run_pending_inputs()
     end
 end
 
--- Called at each new block, after the idle time of the previous one. More pending inputs than the cache's gap
--- between boundaries means the player is not keeping up with its inputs. It is reported once each time it starts.
-function player_meta.__index:check_backlog()
-    local behind = self.pending_input_count > self.machine_cache.input_gap
-    if behind and not self.falling_behind then
-        self:report_anomaly(
-            "falling_behind",
-            "at input %d: %d inputs pending",
-            self.input_count,
-            self.pending_input_count
-        )
-    end
-    self.falling_behind = behind
+-- The number of inputs delivered and not yet run. They are the last ones delivered.
+function player_meta.__index:get_pending_input_count()
+    return self.pending_input_count
 end
 
 -- Advances the epoch pair over the next pending input. The pair is scoped while it runs, so an error releases
@@ -1360,7 +1388,7 @@ function player_meta.__index:run_next_input()
             epoch_input_offset,
             self:read_input(epoch_input_offset),
             MAX_MCYCLES_PER_ADVANCE_STATE,
-            self.outputs_frontier
+            "monitor_outputs"
         )
         if not is_rx_accepted(yield_reason) and not is_rx_rejected(yield_reason) then
             assert(is_at_fixed_point(break_reason), "input stopped outside a fixed point")
@@ -1375,12 +1403,19 @@ function player_meta.__index:run_next_input()
             else
                 cause = string.format("unexpected manual yield reason %d", yield_reason)
             end
-            self:report_anomaly("execution_stopped", "at input %d: %s", epoch_input_offset, cause)
+            self.reporter:report_anomaly({
+                kind = "execution_stopped",
+                detail = "the machine stopped: " .. cause,
+                epoch_input_offset = epoch_input_offset,
+                cause = cause,
+            })
         end
     end
     self.machine_cache:consider(epoch_input_offset + 1, pair.machine)
-    self.output_count = hash_tree.frontier_get_leaf_count(self.outputs_frontier)
-        - hash_tree.frontier_get_leaf_count(self.previous_outputs_frontier)
+    if self.outputs_frontier then
+        self.output_count = hash_tree.frontier_get_leaf_count(self.outputs_frontier)
+            - hash_tree.frontier_get_leaf_count(self.previous_outputs_frontier)
+    end
     self:commit_epoch_state(pair, builder)
     -- The boundary is recorded, so the input no longer needs its snapshot
     pair:commit()
@@ -1392,12 +1427,20 @@ end
 function event_handler.epoch_sealed(self, input_count)
     -- A relaunched player's listener delivers the seal again, which must cover the inputs that ran.
     if self.mcycle_forest then
-        assert(input_count == nil or input_count == self.input_count, "sealed input count mismatch")
+        fatal_assert(
+            errors.EXIT_CHAIN_ERROR,
+            input_count == nil or input_count == self.input_count,
+            "sealed input count mismatch"
+        )
         return
     end
     -- The claim covers every input delivered
     self:run_pending_inputs()
-    assert(input_count == nil or input_count == self.input_count, "sealed input count mismatch")
+    fatal_assert(
+        errors.EXIT_CHAIN_ERROR,
+        input_count == nil or input_count == self.input_count,
+        "sealed input count mismatch"
+    )
     local pair <close> = assert(self.epoch_pair, "epoch is not open")
     self.epoch_pair = nil
     self.outputs_merkle_root_proof = get_outputs_merkle_root_proof(pair.machine)
@@ -1416,11 +1459,15 @@ function player_meta.__index:collect_mcycle_bundle(epoch_input_offset, input_bun
     -- Deliver the input and stay at its boundary. The machine advances to the bundle and pads it
     -- with its fixed-point state hash when the input stops early.
     begin_input(builder, pair, epoch_input_offset, self:read_input(epoch_input_offset))
-    local hashes = machine:collect_mcycle_bundle(
-        input_bundle_offset,
-        self.geometry.log2_mcycles_per_period,
-        LOG2_BUNDLE_MCYCLE_COUNT
-    )
+    -- Run to the start of the bundle in chunks, through automatic yields, and collect the bundle from there.
+    local log2_period = self.geometry.log2_mcycles_per_period
+    local bundle_mcycle_begin =
+        usaturating_add(machine:read_reg("mcycle"), input_bundle_offset << (log2_period + LOG2_BUNDLE_MCYCLE_COUNT))
+    local break_reason
+    repeat
+        break_reason = run_in_chunks(machine, bundle_mcycle_begin)
+    until is_target_mcycle(break_reason) or is_at_fixed_point(break_reason)
+    local hashes = machine:collect_mcycle_bundle(0, log2_period, LOG2_BUNDLE_MCYCLE_COUNT)
     local forest = hash_tree.frontier_forest(LOG2_BUNDLE_MCYCLE_COUNT, "keccak256")
     hash_tree.frontier_forest_append(forest, hashes, 1, #hashes + 1)
     return forest
@@ -1491,33 +1538,29 @@ function player_meta.__index:read_input(epoch_input_offset)
     return fs.read_file(path)
 end
 
--- Reports anomalies the player observes, such as application behavior it defends against but cannot vouch
--- for (outputs that do not hash to the root the machine holds) or a tournament it could not join. The
--- message, formatted from fmt and its arguments, says where, such as "at input 3". The player's
--- anomaly_handler, if set, receives the kind and the message. Without one, or when it raises an error, the
--- player prints the message after the kind, with the handler's error, and continues.
-local try_handle_anomaly = util.protect(function(handler, kind, message)
-    handler(kind, message)
-    return true
-end)
-
-function player_meta.__index:report_anomaly(kind, fmt, ...)
-    local message = string.format(fmt, ...)
-    local handler = self.anomaly_handler
-    if handler then
-        local handled, err = try_handle_anomaly(handler, kind, message)
-        if handled then
-            return
-        end
-        message = message .. " (anomaly handler failed: " .. tostring(err) .. ")"
+-- Reports an outputs Merkle root that differs from the root of the player's outputs frontier, at the input or
+-- boundary of the epoch where (either { epoch_input_offset = <offset> } or { epoch_boundary = "start" or "end" }).
+-- A player without an outputs frontier checks nothing.
+function player_meta.__index:check_outputs_merkle_root(outputs_merkle_root, where)
+    if not self.outputs_frontier then
+        return
     end
-    io.stderr:write(string.format("%s: %s %s\n", self.label, kind, message))
-end
-
--- Reports an outputs Merkle root that differs from the root of the player's outputs frontier
-function player_meta.__index:check_outputs_merkle_root(outputs_merkle_root, fmt, ...)
-    if outputs_merkle_root ~= hash_tree.frontier_get_root_hash(self.outputs_frontier) then
-        self:report_anomaly("outputs_merkle_root_mismatch", fmt, ...)
+    local outputs_frontier_root_hash = hash_tree.frontier_get_root_hash(self.outputs_frontier)
+    if outputs_merkle_root ~= outputs_frontier_root_hash then
+        local anomaly = {
+            kind = "outputs_merkle_root_mismatch",
+            epoch_input_offset = where.epoch_input_offset,
+            epoch_boundary = where.epoch_boundary,
+            outputs_merkle_root = cartesi.tohex(outputs_merkle_root),
+            outputs_frontier_root_hash = cartesi.tohex(outputs_frontier_root_hash),
+        }
+        anomaly.detail = string.format(
+            "the outputs Merkle root %sis %s, but the outputs hash to %s",
+            where.epoch_boundary and "at the epoch's " .. where.epoch_boundary .. " " or "",
+            anomaly.outputs_merkle_root,
+            anomaly.outputs_frontier_root_hash
+        )
+        self.reporter:report_anomaly(anomaly)
     end
 end
 
@@ -1555,10 +1598,10 @@ function player_meta.__index:new_uarch_tree(epoch_input_offset, input_period_off
     return tree
 end
 
--- A copy of the outputs frontier the previous epochs left, or an empty one at genesis.
+-- A copy of the outputs frontier the previous epochs left, if there is one.
 local function new_outputs_frontier(previous_outputs_frontier)
     if not previous_outputs_frontier then
-        return hash_tree.frontier(cartesi.ROLLUP_LOG2_MAX_OUTPUT_COUNT, "keccak256")
+        return nil
     end
     assert(
         #previous_outputs_frontier == cartesi.ROLLUP_LOG2_MAX_OUTPUT_COUNT + 1
@@ -1568,12 +1611,14 @@ local function new_outputs_frontier(previous_outputs_frontier)
     return hash_tree.frontier_copy(previous_outputs_frontier)
 end
 
--- The fields every player starts with. Install the anomaly handler before initialization or reopening can
--- report. The shared event handlers are read-only.
+-- The fields every player starts with. Install the anomaly reporter before initialization or reopening can
+-- report. The player reports what it observes but cannot vouch for, such as outputs that do not hash to the root
+-- the machine holds, as a table with its kind, a detail that describes it, and the input it occurred at, if any,
+-- by its offset in the epoch, as epoch_input_offset. The shared event handlers are read-only.
 local function new_empty_player(dapp_contract, options)
     return setmetatable({
         event_handler = event_handler,
-        anomaly_handler = options.anomaly_handler,
+        reporter = assert(options.reporter, "a player needs an anomaly reporter"),
         label = options.label or "honest",
         driver = assert(options.driver, "a player needs a driver"),
         epoch_directory = options.epoch_directory,
@@ -1584,7 +1629,7 @@ local function new_empty_player(dapp_contract, options)
         input_count = 0,
         pending_input_count = 0,
         input_paths = {},
-        output_count = 0,
+        output_count = options.previous_outputs_frontier and 0,
         trees = {},
         uarch_claims = {},
         reported_uarch_failures = {},
@@ -1597,8 +1642,8 @@ local function open_epoch(self)
     local machine = self.epoch_pair.machine
     self.epoch_builder = self:new_mcycle_computation_hash_builder()
     self.epoch_builder:begin_epoch(machine)
-    self.outputs_frontier = hash_tree.frontier_copy(self.previous_outputs_frontier)
-    self:check_outputs_merkle_root(machine:read_memory(CMIO_TX_BUFFER_ADDRESS, WORD_SIZE), "at the epoch's start")
+    self.outputs_frontier = new_outputs_frontier(self.previous_outputs_frontier)
+    self:check_outputs_merkle_root(machine:read_memory(CMIO_TX_BUFFER_ADDRESS, WORD_SIZE), { epoch_boundary = "start" })
 end
 
 -- Transform values while preserving their keys.
@@ -1613,14 +1658,16 @@ end
 -- Check readiness at the current cycle, so halt takes precedence over manual yield as in the CLI.
 -- Inspect the yield header without reading an output payload, and require pristine uarch state.
 local function assert_rolling_template(machine)
-    assert(
+    fatal_assert(
+        errors.EXIT_SETUP_ERROR,
         is_yielded_manual(machine:run(machine:read_reg("mcycle")))
             and machine:read_reg("htif_tohost_dev") == cartesi.HTIF_DEV_YIELD
             and machine:read_reg("htif_tohost_cmd") == cartesi.HTIF_YIELD_CMD_MANUAL
             and machine:read_reg("htif_tohost_reason") == cartesi.HTIF_YIELD_MANUAL_REASON_RX_ACCEPTED,
         "initial machine is not waiting on an rx-accepted manual yield"
     )
-    assert(
+    fatal_assert(
+        errors.EXIT_SETUP_ERROR,
         machine:get_node_hash(cartesi.UARCH_STATE_START_ADDRESS, cartesi.UARCH_STATE_LOG2_SIZE)
             == cartesi.UARCH_PRISTINE_STATE_HASH,
         "initial machine uarch state is not pristine"
@@ -1630,14 +1677,26 @@ end
 -- Reopens a cache stored by store_machine_cache, with its policy state and entries.
 local function load_machine_cache(driver, directory, path)
     local stored = cartesi.fromjson(fs.read_file(path))
-    assert(#stored.entries > 0, "machine cache has no entries")
+    fatal_assert(errors.EXIT_STATE_ERROR, #stored.entries > 0, "machine cache has no entries")
     local cache <close> = new_empty_machine_cache(driver, directory, stored.capacity)
     cache.input_gap = stored.input_gap
     cache.replace_cursor = stored.replace_cursor
     cache.last_epoch_input_offset = stored.last_epoch_input_offset
-    assert(math.type(cache.input_gap) == "integer" and cache.input_gap > 0, "invalid machine cache input gap")
-    assert(math.type(cache.replace_cursor) == "integer", "invalid machine cache replace cursor")
-    assert(math.type(cache.last_epoch_input_offset) == "integer", "invalid machine cache input offset")
+    fatal_assert(
+        errors.EXIT_STATE_ERROR,
+        math.type(cache.input_gap) == "integer" and cache.input_gap > 0,
+        "invalid machine cache input gap"
+    )
+    fatal_assert(
+        errors.EXIT_STATE_ERROR,
+        math.type(cache.replace_cursor) == "integer",
+        "invalid machine cache replace cursor"
+    )
+    fatal_assert(
+        errors.EXIT_STATE_ERROR,
+        math.type(cache.last_epoch_input_offset) == "integer",
+        "invalid machine cache input offset"
+    )
     for i, stored_entry in ipairs(stored.entries) do
         local epoch_input_offset = stored_entry.epoch_input_offset
         local entry = driver.load_saved_machine(
@@ -1762,12 +1821,13 @@ local EPOCH_STATE_SCHEMAS = {
 -- The text of state.json for the player's fields, with the files that hold the large ones.
 local function encode_epoch_state(self, root_hash, files, pad_bundle)
     local state = {
-        version = 7,
+        version = 8,
         input_count = self.input_count,
         output_count = self.output_count,
         root_hash = cartesi.tohex(root_hash),
         epoch_stopped = self.epoch_stopped == true,
-        initial_outputs_merkle_root = cartesi.tohex(hash_tree.frontier_get_root_hash(self.previous_outputs_frontier)),
+        initial_outputs_merkle_root = self.previous_outputs_frontier
+            and cartesi.tohex(hash_tree.frontier_get_root_hash(self.previous_outputs_frontier)),
         outputs_frontier = files.outputs_frontier,
         machine_cache = files.machine_cache,
     }
@@ -1820,9 +1880,13 @@ function player_meta.__index:commit_epoch_state(pair, builder)
     driver.write_state_file(directory, files.epoch_builder, function()
         store_forest(builder.frontier, directory, "mcycle", files.epoch_builder)
     end)
-    driver.write_state_file(directory, files.outputs_frontier, function(path)
-        hash_tree.frontier_store(self.outputs_frontier, path)
-    end)
+    if self.outputs_frontier then
+        driver.write_state_file(directory, files.outputs_frontier, function(path)
+            hash_tree.frontier_store(self.outputs_frontier, path)
+        end)
+    else
+        files.outputs_frontier = nil
+    end
     driver.write_state_file(directory, files.machine_cache, function(path)
         store_machine_cache(self.machine_cache, path)
     end)
@@ -1844,14 +1908,16 @@ end
 -- Writes the files load_epoch_checkpoint reads next to the final machine stored in a checkpoint directory.
 local function store_checkpoint_files(self, directory)
     local outputs_merkle_root = self.outputs_merkle_root_proof.tx_buffer_data
-    self:check_outputs_merkle_root(outputs_merkle_root, "at the epoch's end")
-    hash_tree.frontier_store(self.outputs_frontier, directory .. "/outputs-frontier.json")
+    self:check_outputs_merkle_root(outputs_merkle_root, { epoch_boundary = "end" })
+    if self.outputs_frontier then
+        hash_tree.frontier_store(self.outputs_frontier, directory .. "/outputs-frontier.json")
+    end
     fs.write_durable_file(cartesi.tojson({
         version = 2,
         initial_state_hash = cartesi.tohex(self.dapp_contract.initial_state_hash),
         final_state_hash = cartesi.tohex(self.final_state_hash),
         outputs_merkle_root = cartesi.tohex(outputs_merkle_root),
-        output_count = hash_tree.frontier_get_leaf_count(self.outputs_frontier),
+        output_count = self.outputs_frontier and hash_tree.frontier_get_leaf_count(self.outputs_frontier),
         input_count = self.input_count,
         log2_mcycles_per_period = self.geometry.log2_mcycles_per_period,
     }, 2) .. "\n", directory .. "/epoch.json")
@@ -1884,38 +1950,62 @@ function player_meta.__index:seal_epoch_state(pair)
     pair:remove_backup_machine()
 end
 
--- Stores the checkpoint epoch 0 starts from (the template machine with an empty output history) the
--- way the seal stores the next epoch's checkpoint. A template whose hash is not the expected one leaves no
--- checkpoint.
-local function store_first_epoch_checkpoint(template_directory, geometry, directory, expected_hash)
+-- Stores the checkpoint epoch 0 starts from (the template machine and the frontier of the outputs it already
+-- commits to) the way the seal stores the next epoch's checkpoint. The frontier is the one in
+-- outputs_frontier_path, whose root must be the template's outputs Merkle root, or an empty one for a template
+-- that commits to no outputs. A template that commits to outputs without a frontier gets none, so its outputs
+-- Merkle root is not checked. A template whose hash is not the expected one, or whose outputs Merkle root is not
+-- the frontier's, leaves no checkpoint.
+local function store_first_epoch_checkpoint(
+    template_directory,
+    geometry,
+    directory,
+    expected_hash,
+    outputs_frontier_path
+)
     if fs.exists(directory) then
         return
     end
     local temporary_directory = directory .. ".tmp"
     remove_leftover_stored_machine(temporary_directory)
     cartesi.machine:clone_stored(template_directory, temporary_directory)
-    local outputs_frontier = new_outputs_frontier()
-    local outputs_merkle_root = hash_tree.frontier_get_root_hash(outputs_frontier)
-    local template_hash
+    local template_hash, outputs_merkle_root
     do
         -- The template was not produced here, so its clone rebuilds its hash tree from its contents
         local machine <close> = cartesi.machine(temporary_directory, { clear_hash_tree = true }, cartesi.SHARING_ALL)
         assert_rolling_template(machine)
-        assert(
-            machine:read_memory(CMIO_TX_BUFFER_ADDRESS, WORD_SIZE) == outputs_merkle_root,
-            "template machine has an output history"
-        )
+        outputs_merkle_root = machine:read_memory(CMIO_TX_BUFFER_ADDRESS, WORD_SIZE)
         template_hash = machine:get_root_hash()
     end
-    assert(template_hash == expected_hash, "the template machine does not have the expected hash")
+    fatal_assert(
+        errors.EXIT_SETUP_ERROR,
+        template_hash == expected_hash,
+        "the template machine does not have the expected hash"
+    )
+    local outputs_frontier
+    if outputs_frontier_path then
+        outputs_frontier = load_outputs_frontier(outputs_frontier_path)
+        fatal_assert(
+            errors.EXIT_SETUP_ERROR,
+            hash_tree.frontier_get_root_hash(outputs_frontier) == outputs_merkle_root,
+            "the outputs frontier does not have the template's outputs Merkle root"
+        )
+    else
+        local empty_outputs_frontier = hash_tree.frontier(cartesi.ROLLUP_LOG2_MAX_OUTPUT_COUNT, "keccak256")
+        if hash_tree.frontier_get_root_hash(empty_outputs_frontier) == outputs_merkle_root then
+            outputs_frontier = empty_outputs_frontier
+        end
+    end
     cartesi.machine:sync_stored(temporary_directory)
-    hash_tree.frontier_store(outputs_frontier, temporary_directory .. "/outputs-frontier.json")
+    if outputs_frontier then
+        hash_tree.frontier_store(outputs_frontier, temporary_directory .. "/outputs-frontier.json")
+    end
     fs.write_durable_file(cartesi.tojson({
         version = 2,
         initial_state_hash = cartesi.tohex(template_hash),
         final_state_hash = cartesi.tohex(template_hash),
         outputs_merkle_root = cartesi.tohex(outputs_merkle_root),
-        output_count = 0,
+        output_count = outputs_frontier and hash_tree.frontier_get_leaf_count(outputs_frontier),
         input_count = 0,
         log2_mcycles_per_period = geometry.log2_mcycles_per_period,
     }, 2) .. "\n", temporary_directory .. "/epoch.json")
@@ -1943,7 +2033,7 @@ local function clear_epoch_directory(directory)
     local names = fs.list_directory(directory)
     for _, name in ipairs(names) do
         if not EPOCH_NAMES[name] and not is_epoch_file(name) then
-            error("epoch directory holds a file its layout does not create: " .. name)
+            fatal_error(errors.EXIT_STATE_ERROR, "epoch directory holds a file its layout does not create: " .. name)
         end
     end
     for _, name in ipairs(names) do
@@ -2067,17 +2157,21 @@ local function reopen_epoch_directory(self, state_text)
     local directory = self.epoch_directory
     local driver = self.driver
     local state = cartesi.fromjson(state_text, "EpochState", EPOCH_STATE_SCHEMAS)
-    assert(state.version == 7, "unsupported epoch state version")
-    assert(
-        cartesi.fromhex(state.initial_outputs_merkle_root)
-            == hash_tree.frontier_get_root_hash(self.previous_outputs_frontier),
+    fatal_assert(errors.EXIT_STATE_ERROR, state.version == 8, "unsupported epoch state version")
+    -- An epoch without an outputs frontier records no initial outputs Merkle root
+    local initial_outputs_merkle_root = self.previous_outputs_frontier
+        and cartesi.tohex(hash_tree.frontier_get_root_hash(self.previous_outputs_frontier))
+    fatal_assert(
+        errors.EXIT_STATE_ERROR,
+        state.initial_outputs_merkle_root == initial_outputs_merkle_root,
         "the epoch directory continues a different output history"
     )
     local machine_directory = directory .. "/machine"
     self.machine_cache = load_machine_cache(driver, directory, directory .. "/" .. state.machine_cache)
     -- The cache's first entry is the epoch's initial machine, which it never evicts. Checking it before
     -- anything else leaves a mismatched directory untouched.
-    assert(
+    fatal_assert(
+        errors.EXIT_STATE_ERROR,
         self.machine_cache.entries[1].root_hash == self.dapp_contract.initial_state_hash,
         "the epoch directory starts from a different machine"
     )
@@ -2093,21 +2187,30 @@ local function reopen_epoch_directory(self, state_text)
     self.epoch_stopped = state.epoch_stopped
     if self.epoch_stopped then
         -- The stored flag does not identify the original stopping input or cause.
-        self:report_anomaly("execution_stopped", "when reopening an already stopped epoch")
+        self.reporter:report_anomaly({
+            kind = "execution_stopped",
+            detail = "the epoch reopened after its machine had stopped",
+        })
     end
-    self.outputs_frontier = load_outputs_frontier(directory .. "/" .. state.outputs_frontier)
-    assert(
-        hash_tree.frontier_get_leaf_count(self.outputs_frontier)
-            == hash_tree.frontier_get_leaf_count(self.previous_outputs_frontier) + self.output_count,
-        "the outputs frontier does not match the output count"
-    )
+    if self.previous_outputs_frontier then
+        self.outputs_frontier = load_outputs_frontier(directory .. "/" .. state.outputs_frontier)
+        fatal_assert(
+            errors.EXIT_STATE_ERROR,
+            hash_tree.frontier_get_leaf_count(self.outputs_frontier)
+                == hash_tree.frontier_get_leaf_count(self.previous_outputs_frontier) + self.output_count,
+            "the outputs frontier does not match the output count"
+        )
+    end
     local forests_directory = directory .. "/forests"
     if state.epoch_builder then
         self.epoch_pair =
             new_machine_pair(driver, driver.new_stored_machine(root_hash, machine_directory), machine_directory)
         if not self.epoch_stopped then
             local outputs_merkle_root = self.epoch_pair.machine:read_memory(CMIO_TX_BUFFER_ADDRESS, WORD_SIZE)
-            self:check_outputs_merkle_root(outputs_merkle_root, "at input %d", self.input_count)
+            -- The machine is at the end of the last input it ran, or at the epoch's start before the first
+            local where = self.input_count > 0 and { epoch_input_offset = self.input_count - 1 }
+                or { epoch_boundary = "start" }
+            self:check_outputs_merkle_root(outputs_merkle_root, where)
         end
         local builder = self:new_mcycle_computation_hash_builder()
         builder.frontier = hash_tree.frontier_forest_load(
@@ -2128,7 +2231,7 @@ local function reopen_epoch_directory(self, state_text)
     driver.remove_machine(self.agreed_directory)
     self.final_state_hash = root_hash
     self.outputs_merkle_root_proof = state.outputs_merkle_root_proof
-    self:check_outputs_merkle_root(self.outputs_merkle_root_proof.tx_buffer_data, "at the epoch's end")
+    self:check_outputs_merkle_root(self.outputs_merkle_root_proof.tx_buffer_data, { epoch_boundary = "end" })
     self.mcycle_forest =
         hash_tree.frontier_forest_load(forests_directory .. "/mcycle", directory .. "/" .. state.mcycle_forest)
     local mcycle_tree = self:new_mcycle_tree()
@@ -2151,7 +2254,8 @@ end
 -- A player runs its epoch through options.driver. With an epoch directory, an existing directory the durable
 -- driver keeps the epoch in, the player reopens the epoch the directory holds, and with a checkpoint directory,
 -- the epoch seal stores the next epoch's checkpoint there. The other options are the label, the outputs frontier
--- of the previous epochs (previous_outputs_frontier), the anomaly handler and the machine cache's capacity.
+-- of the previous epochs (previous_outputs_frontier, without which the player checks no outputs Merkle root),
+-- the anomaly reporter, which every player needs, and the machine cache's capacity.
 local function new_player(dapp_contract, options)
     local self <close> = new_empty_player(dapp_contract, options)
     local driver = self.driver
@@ -2189,13 +2293,22 @@ end
 -- Restore the public bootstrap inputs, leaving machine ownership to the player.
 local function load_epoch_checkpoint(directory)
     local manifest = cartesi.fromjson(fs.read_file(directory .. "/epoch.json"))
-    assert(manifest.version == 2, "unsupported player checkpoint version")
-    assert(
-        math.type(manifest.output_count) == "integer" and manifest.output_count >= 0,
-        "invalid checkpoint output count"
-    )
-    local frontier = load_outputs_frontier(directory .. "/outputs-frontier.json")
-    assert(hash_tree.frontier_get_leaf_count(frontier) == manifest.output_count, "checkpoint output count mismatch")
+    fatal_assert(errors.EXIT_STATE_ERROR, manifest.version == 2, "unsupported player checkpoint version")
+    -- A checkpoint without an outputs frontier has no output count
+    local frontier
+    if manifest.output_count ~= nil then
+        fatal_assert(
+            errors.EXIT_STATE_ERROR,
+            math.type(manifest.output_count) == "integer" and manifest.output_count >= 0,
+            "invalid checkpoint output count"
+        )
+        frontier = load_outputs_frontier(directory .. "/outputs-frontier.json")
+        fatal_assert(
+            errors.EXIT_STATE_ERROR,
+            hash_tree.frontier_get_leaf_count(frontier) == manifest.output_count,
+            "checkpoint output count mismatch"
+        )
+    end
     return {
         initial_state_hash = cartesi.fromhex(manifest.final_state_hash),
         machine_directory = directory,

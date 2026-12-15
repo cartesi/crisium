@@ -4,6 +4,9 @@
 local socket = require("socket")
 local cartesi = require("cartesi")
 local json = require("dkjson")
+local transport = require("crisium.transport")
+local errors = require("crisium.errors")
+local fatal_assert = errors.fatal_assert
 local M = {}
 local methods = {}
 
@@ -81,7 +84,7 @@ local function fill(self, count, deadline)
     end
     self.tcp:settimeout(deadline and math.max(0, deadline - socket.gettime()) or nil)
     local data, err, partial = self.tcp:receive(count, self.frame)
-    assert(data or err == "timeout", err)
+    assert(data or transport.is_timeout(err), err)
     self.frame = data or partial
     return data ~= nil
 end
@@ -134,15 +137,20 @@ function M.new(tcp)
     return setmetatable({ tcp = tcp, frame = "", parts = {} }, { __index = methods })
 end
 
--- Opens a WebSocket to a ws:// URL.
-function M.connect(url)
-    local host, port, path = assert(url:match("^ws://([^:/]+):?(%d*)(/?.*)$"))
-    port = tonumber(port) or 80
-    local tcp = assert(socket.connect(host, port))
+-- Opens a WebSocket to a ws:// or wss:// URL, waiting up to the timeout in seconds for each step of the opening.
+function M.connect(url, timeout)
+    local endpoint = transport.parse_url(url, "ws")
+    -- The URL may carry an API key, so the error leaves it out.
+    fatal_assert(
+        errors.EXIT_SETUP_ERROR,
+        endpoint,
+        "unsupported WebSocket URL: crisium needs ws://host[:port][/path] or wss://"
+    )
+    local tcp = transport.connect(endpoint, timeout)
     local key = cartesi.tobase64(random_bytes(16))
     assert(tcp:send(table.concat({
-        "GET " .. (path ~= "" and path or "/") .. " HTTP/1.1",
-        "Host: " .. host .. ":" .. port,
+        "GET " .. endpoint.target .. " HTTP/1.1",
+        "Host: " .. endpoint.host .. ":" .. endpoint.port,
         "Upgrade: websocket",
         "Connection: Upgrade",
         "Sec-WebSocket-Key: " .. key,
@@ -166,13 +174,25 @@ end
 
 local subscription_methods = {}
 
--- Subscribes to the new block headers of the node at a ws:// URL.
-function M.new_head_subscription(url)
-    local websocket = M.connect(url)
+-- Subscribes to the new block headers of the node at a ws:// or wss:// URL. Opening the WebSocket and
+-- subscribing wait up to the timeout in seconds for each step, transport.DEFAULT_TIMEOUT by default.
+function M.new_head_subscription(url, timeout)
+    timeout = timeout or transport.DEFAULT_TIMEOUT
+    local websocket = M.connect(url, timeout)
     websocket:send(json.encode({ jsonrpc = "2.0", id = 1, method = "eth_subscribe", params = { "newHeads" } }))
-    local reply = assert(json.decode(assert(websocket:receive(nil))))
+    local message = assert(websocket:receive(timeout), "the node did not answer the subscription")
+    local reply = assert(json.decode(message))
     local id = assert(reply.result, reply.error and reply.error.message)
     return setmetatable({ websocket = websocket, id = id }, { __index = subscription_methods })
+end
+
+-- socket.select takes a subscription, and returns it once its connection has data to read.
+function subscription_methods:getfd()
+    return self.websocket.tcp:getfd()
+end
+
+function subscription_methods:dirty()
+    return self.websocket.tcp:dirty()
 end
 
 -- The newest header the node has pushed, or nil if none arrives within the timeout. Headers that

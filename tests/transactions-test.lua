@@ -5,8 +5,10 @@ local transactions = require("crisium.transactions")
 local json = require("dkjson")
 local fs = require("cartesi.filesystem")
 local evmu = require("cartesi.evmu")
+local errors = require("crisium.errors")
+local catch_fatal = require("catch-fatal")
 local chain = rpc_client.new(os.getenv("PRT_RPC_URL") or "http://127.0.0.1:8545")
-local signer = signing.new("wallets/player-0", "wallets/password")
+local signer = signing.new({ keystore = "wallets/player-0", password_file = "wallets/password" })
 local destination = "0x0000000000000000000000000000000000000001"
 local function rpc(method, args)
     return assert(chain:rpc(method, args))
@@ -65,7 +67,7 @@ do
     local manager = fresh()
     local small = submit(manager, intent()).candidate
     -- Each signer uses its own key and rejects a transaction signed by the other account.
-    local other = signing.new("wallets/player-1", "wallets/password")
+    local other = signing.new({ keystore = "wallets/player-1", password_file = "wallets/password" })
     local other_raw, other_hash = other:sign(small)
     assert(other_hash ~= small.hash, "different signers produced the same transaction")
     assert(not pcall(signer.verify_signed, signer, small, other_raw), "accepted another account's signature")
@@ -107,7 +109,51 @@ do
     assert(rpc("eth_getTransactionReceipt", { first.candidate.hash }) == json.null)
     assert(manager:idle() and manager:nonce() == 1)
 end
-print("PRT transactions: gas surge, same-nonce replacement, and journal reload passed.")
+-- A transaction of an epoch is final at a block only once that block consumed its nonce. Until then a
+-- reorganization back to the block can make it pending again.
+do
+    local manager = fresh()
+    -- The node's fees outlive a revert, so the transaction starts from a block with a known base fee
+    mine(1, 1000000000)
+    local before = chain:head()
+    local published = submit(manager, intent())
+    assert(published.published)
+    assert(manager:has_unfinal_candidate("1", before), "a pending transaction of the epoch was final")
+    mine()
+    successful(manager, "work", published.candidate.hash)
+    local mined = chain:head()
+    assert(manager:has_unfinal_candidate("1", before), "a transaction mined after the block was final at it")
+    assert(not manager:has_unfinal_candidate("1", mined), "a transaction mined by the block was not final")
+    assert(not manager:has_unfinal_candidate("2", before), "another epoch's transaction counted for the epoch")
+end
+-- A block that arrives while a transaction is signed does not discard it, as long as the job's window still
+-- holds the block after the new tip. A window that closed meanwhile does.
+for _, closes in ipairs({ false, true }) do
+    local manager = fresh()
+    local job = intent()
+    if closes then
+        job.last = chain:head() + 2
+    end
+    local sign = signer.sign
+    function signer:sign(candidate)
+        mine()
+        return sign(self, candidate)
+    end
+    local result = submit(manager, job)
+    signer.sign = sign
+    if closes then
+        assert(result.waiting and not result.published, "a transaction whose window closed was published")
+        assert(manager:idle() and not io.open(manager.path, "r"), "a discarded transaction was stored")
+    else
+        assert(result.published, "a block during signing discarded the transaction")
+        mine()
+        successful(manager, "work", result.candidate.hash)
+    end
+end
+print(
+    "PRT transactions: gas surge, same-nonce replacement, journal reload, nonce finality, and signing across a"
+        .. " block passed."
+)
 
 -- Fee ceilings retain nonce ownership and keep observation available. If fees
 -- fall again, publication can resume at the retained nonce.
@@ -358,20 +404,6 @@ for _, key in ipairs({ "work", "other" }) do
     successful(manager, key, resumed.candidate.hash)
 end
 
--- A live tip change while the keystore signs invalidates the attempt. Nothing
--- may be published based on the earlier eligibility/deadline calculation.
-do
-    local manager = fresh()
-    local sign = signer.sign
-    function signer:sign(transaction)
-        local raw, hash = sign(self, transaction)
-        mine()
-        return raw, hash
-    end
-    assert(not submit(manager, intent()).published)
-    signer.sign = nil
-    assert(manager:idle() and not io.open(manager.path, "r"))
-end
 -- All nonce consumers enforce exclusive ownership, including idle queries.
 -- Otherwise an external transaction could make a pending journal appear done.
 do
@@ -379,9 +411,28 @@ do
     assert(submit(manager, intent()).published)
     mine()
     rpc("anvil_setNonce", { signer.address, "0x2" })
-    assert(not pcall(manager.pending, manager, signer.address), "pending accepted an unowned nonce")
-    assert(not pcall(manager.idle, manager), "idle accepted an unowned nonce")
-    assert(not pcall(submit, manager, intent()), "submission accepted an unowned nonce")
+    assert(
+        catch_fatal(manager.pending, manager, signer.address) == errors.EXIT_CHAIN_ERROR,
+        "pending accepted an unowned nonce"
+    )
+    assert(catch_fatal(manager.idle, manager) == errors.EXIT_CHAIN_ERROR, "idle accepted an unowned nonce")
+    assert(catch_fatal(submit, manager, intent()) == errors.EXIT_CHAIN_ERROR, "submission accepted an unowned nonce")
+end
+
+-- A transaction the account sent before a journal existed stops the journal's first submission until it is
+-- mined, with an error a relaunch gets past.
+do
+    local sender, args = fresh()
+    assert(submit(sender, intent()).published)
+    args.path = "transactions-test-" .. index .. "-untracked.json"
+    local manager = transactions.new(args)
+    local ok, err = pcall(submit, manager, intent("other"))
+    assert(not ok and tostring(err):find("untracked pending", 1, true), "an untracked transaction was accepted")
+    mine()
+    local published = submit(manager, intent("other"))
+    assert(published.published, "the mined transaction still stopped the submission")
+    mine()
+    successful(manager, "other", published.candidate.hash)
 end
 
 -- A provider error in the preflight simulation or the gas estimate stops the submission, so it is never
