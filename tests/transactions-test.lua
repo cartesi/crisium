@@ -419,6 +419,22 @@ do
     assert(catch_fatal(submit, manager, intent()) == errors.EXIT_CHAIN_ERROR, "submission accepted an unowned nonce")
 end
 
+-- A transaction the account sent before a journal existed stops the journal's first submission until it is
+-- mined, with an error a relaunch gets past.
+do
+    local sender, args = fresh()
+    assert(submit(sender, intent()).published)
+    args.path = "transactions-test-" .. index .. "-untracked.json"
+    local manager = transactions.new(args)
+    local ok, err = pcall(submit, manager, intent("other"))
+    assert(not ok and tostring(err):find("untracked pending", 1, true), "an untracked transaction was accepted")
+    mine()
+    local published = submit(manager, intent("other"))
+    assert(published.published, "the mined transaction still stopped the submission")
+    mine()
+    successful(manager, "other", published.candidate.hash)
+end
+
 -- A provider error in the preflight simulation or the gas estimate stops the submission, so it is never
 -- taken for a revert, which tells the bridge the move cannot execute. A revert there rejects the job. Either
 -- way, nothing is signed or stored.
