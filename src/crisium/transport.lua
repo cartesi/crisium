@@ -7,6 +7,9 @@ local errors = require("crisium.errors")
 local fatal_error = errors.fatal_error
 local M = {}
 
+-- How long a request to the node waits for its answer, in seconds, unless its client is given another timeout
+M.DEFAULT_TIMEOUT = 60
+
 -- LuaSec, loaded by the first secure endpoint, so crisium runs without it when it needs none.
 local ssl
 
