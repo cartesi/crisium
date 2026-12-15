@@ -1,6 +1,7 @@
 -- A TLS node for tls-test.sh. It serves one connection at a time with the certificate and key given as the first
 -- two arguments, on a port it writes to the file given as the third. A POST is answered with the number of the
--- connection it arrived on, and a WebSocket subscription with one header. It serves until it is killed.
+-- connection it arrived on, except a test_silence request, which is never answered, and a WebSocket subscription
+-- with one header. It serves until it is killed.
 local socket = require("socket")
 local ssl = require("ssl")
 local json = require("dkjson")
@@ -76,6 +77,11 @@ local function serve(connection, number)
             return serve_websocket(connection, headers)
         end
         local request = assert(json.decode(assert(connection:receive(tonumber(headers["content-length"])))))
+        if request.method == "test_silence" then
+            -- A request the node never answers keeps the connection open until the client gives up
+            connection:receive("*a")
+            return
+        end
         local body = json.encode({ jsonrpc = "2.0", id = request.id, result = string.format("0x%x", number) })
         assert(connection:send(table.concat({
             "HTTP/1.1 200 OK",
