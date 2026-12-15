@@ -15,8 +15,8 @@ crisium was developed in cartesi/machine-emulator, under `doc/recipes`, and move
 ## Installing
 
 crisium needs the Cartesi Machine emulator with its Lua 5.4 bindings, at the version `dependencies.lock` pins, and
-the `dkjson`, LuaSocket and LuaSec Lua libraries. A validator also needs Foundry's `cast`, which signs its
-transactions.
+the `dkjson` and LuaSocket Lua libraries, plus LuaSec for `https://` and `wss://` URLs. A validator also needs
+Foundry's `cast`, which signs its transactions.
 
 ```sh
 make install PREFIX=/usr/local

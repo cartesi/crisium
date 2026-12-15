@@ -25,6 +25,31 @@ if trust == "untrusted" then
 end
 assert(trust == "trusted")
 
+-- A URL gives an endpoint, with the default port of its scheme, and a request target that keeps the query, which
+-- may carry an API key. Only a secure endpoint loads LuaSec.
+local function assert_parsed(url, scheme, host, url_port, target, secure)
+    local endpoint = assert(transport.parse_url(url, scheme), url .. " was not parsed")
+    assert(endpoint.host == host and endpoint.port == url_port, url .. " gave the wrong host or port")
+    assert(endpoint.target == target and endpoint.secure == secure, url .. " gave the wrong target or security")
+end
+assert_parsed("http://node.example.com", "http", "node.example.com", 80, "/", false)
+assert_parsed("ws://127.0.0.1:8546/rpc?key=secret", "ws", "127.0.0.1", 8546, "/rpc?key=secret", false)
+assert(not package.loaded.ssl, "a URL without TLS loaded LuaSec")
+assert_parsed("https://node.example.com/v2/secret", "http", "node.example.com", 443, "/v2/secret", true)
+assert(package.loaded.ssl, "a URL with TLS did not load LuaSec")
+assert_parsed("wss://node.example.com:8443", "ws", "node.example.com", 8443, "/", true)
+for _, url in ipairs({
+    "ws://node.example.com",
+    "ftp://node.example.com",
+    "https://user:secret@node.example.com/",
+    "http://[::1]:8545/",
+    "http://node.example.com:port/",
+    "http:///path",
+    "node.example.com:8545",
+}) do
+    assert(not transport.parse_url(url, "http"), url .. " was parsed for http")
+end
+
 -- A wildcard stands for the leftmost label only.
 assert(transport.names_host("Node.Example.com", "node.example.COM"))
 assert(transport.names_host("*.example.com", "node.example.com"))

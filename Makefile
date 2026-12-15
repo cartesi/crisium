@@ -285,7 +285,7 @@ test-end-to-end:
 	$(MAKE) run-prt-bridge PRT_MODE=disputes PRT_TEST_RESTART=yes
 	$(MAKE) run-prt-bridge PRT_MODE=disputes PRT_TEST_REORG=yes
 
-# Installation assumes only an installed emulator, plus dkjson, LuaSocket, LuaSec and Foundry's cast. The
+# Installation assumes only an installed emulator, plus dkjson, LuaSocket, Foundry's cast, and LuaSec for TLS. The
 # modules go to the Lua path, and the crisium command runs crisium.lua from there.
 PREFIX= /usr
 BIN_RUNTIME_PATH= $(PREFIX)/bin

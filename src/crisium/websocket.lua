@@ -139,20 +139,18 @@ end
 
 -- Opens a WebSocket to a ws:// or wss:// URL.
 function M.connect(url)
-    local scheme, host, port, path = url:match("^(wss?)://([^:/]+):?(%d*)(/?.*)$")
+    local endpoint = transport.parse_url(url, "ws")
     -- The URL may carry an API key, so the error leaves it out.
     fatal_assert(
         errors.EXIT_SETUP_ERROR,
-        host,
+        endpoint,
         "unsupported WebSocket URL: crisium needs ws://host[:port][/path] or wss://"
     )
-    local secure = scheme == "wss"
-    port = tonumber(port) or (secure and 443 or 80)
-    local tcp = transport.connect(host, port, secure)
+    local tcp = transport.connect(endpoint)
     local key = cartesi.tobase64(random_bytes(16))
     assert(tcp:send(table.concat({
-        "GET " .. (path ~= "" and path or "/") .. " HTTP/1.1",
-        "Host: " .. host .. ":" .. port,
+        "GET " .. endpoint.target .. " HTTP/1.1",
+        "Host: " .. endpoint.host .. ":" .. endpoint.port,
         "Upgrade: websocket",
         "Connection: Upgrade",
         "Sec-WebSocket-Key: " .. key,

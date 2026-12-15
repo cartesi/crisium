@@ -2,10 +2,13 @@
 -- the CA certificates in the file SSL_CERT_FILE names, or else in the system's CA file, and checks that the
 -- certificate names the host.
 local socket = require("socket")
-local ssl = require("ssl")
+local url = require("socket.url")
 local errors = require("crisium.errors")
 local fatal_error = errors.fatal_error
 local M = {}
+
+-- LuaSec, loaded by the first secure endpoint, so crisium runs without it when it needs none.
+local ssl
 
 -- Where the systems crisium runs on keep their CA certificates: Debian and Ubuntu, Fedora and RHEL, Alpine and
 -- macOS, and MacPorts.
@@ -70,12 +73,49 @@ local function certifies_host(certificate, host)
     return false
 end
 
--- A connection to host and port, over TLS when secure, whose operations wait up to the timeout in seconds, or
--- as long as they take when it is nil.
-function M.connect(host, port, secure, timeout)
-    local tcp = assert(socket.connect(host, port))
+-- The endpoint of a URL whose scheme is the plain one given, such as http, or its secure form, such as https, or
+-- nil if crisium cannot connect to it. The endpoint holds the host, the port, the request target and whether
+-- it is secure. The default port is 443 for the secure form and 80 for the plain one. A secure endpoint loads
+-- LuaSec.
+function M.parse_url(text, plain_scheme)
+    local parsed = url.parse(text)
+    if
+        not parsed
+        or (parsed.scheme ~= plain_scheme and parsed.scheme ~= plain_scheme .. "s")
+        or not parsed.host
+        -- crisium sends no credentials in the URL, and checks no certificate for an IPv6 address
+        or parsed.userinfo
+        or parsed.host:find(":", 1, true)
+        or (parsed.port and not parsed.port:match("^%d*$"))
+    then
+        return nil
+    end
+    local secure = parsed.scheme ~= plain_scheme
+    if secure then
+        ssl = require("ssl")
+    end
+    local target = parsed.path or "/"
+    if parsed.params then
+        target = target .. ";" .. parsed.params
+    end
+    if parsed.query then
+        target = target .. "?" .. parsed.query
+    end
+    return {
+        host = parsed.host,
+        port = tonumber(parsed.port) or (secure and 443 or 80),
+        target = target,
+        secure = secure,
+    }
+end
+
+-- A connection to the endpoint from parse_url, over TLS when it is secure, whose operations wait up to the
+-- timeout in seconds, or as long as they take when it is nil.
+function M.connect(endpoint, timeout)
+    local host = endpoint.host
+    local tcp = assert(socket.connect(host, endpoint.port))
     tcp:settimeout(timeout)
-    if not secure then
+    if not endpoint.secure then
         return tcp
     end
     local connection = assert(ssl.wrap(tcp, {
