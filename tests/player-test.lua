@@ -2328,7 +2328,7 @@ if arg[1] then
         end
         local state_path = epoch_directory .. "/state.json"
         local state = fs.read_file(state_path)
-        local old_state, replacements = state:gsub('"version": 7', '"version": 6', 1)
+        local old_state, replacements = state:gsub('"version": 8', '"version": 7', 1)
         assert(replacements == 1, "epoch state did not record its new layout version")
         fs.write_file(old_state, state_path)
         local code, message = catch_fatal(new_stored_player, dapp_contract, "old layout", epoch_directory)
