@@ -189,11 +189,8 @@ function methods:submit(intent, observation)
     local nonce = self:nonce({ blockHash = block.hash, requireCanonical = true })
     local record = nonce_record(state, nonce)
     if not state.first_nonce then
-        fatal_assert(
-            errors.EXIT_CHAIN_ERROR,
-            self:nonce("pending") == nonce,
-            "exclusive signer already has untracked pending transactions"
-        )
+        -- Not fatal: the next block mines a transaction the account sent just before crisium started
+        assert(self:nonce("pending") == nonce, "exclusive signer already has untracked pending transactions")
     end
     local previous = record and record.candidates[#record.candidates]
     if not intent and not previous then
