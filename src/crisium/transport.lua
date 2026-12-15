@@ -85,6 +85,8 @@ function M.connect(host, port, secure, timeout)
         verify = { "peer", "fail_if_no_peer_cert" },
         cafile = get_ca_file(),
     }))
+    -- The wrapped connection starts without the timeout of the socket it wraps
+    connection:settimeout(timeout)
     connection:sni(host)
     -- A certificate crisium does not trust stays untrusted however often it reconnects, unlike a connection
     -- that fails during the handshake.

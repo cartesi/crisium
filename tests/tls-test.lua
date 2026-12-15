@@ -1,6 +1,7 @@
 -- The client side of tls-test.sh, run against tls-server.lua at the port given as the first argument. With
 -- "trusted" as the second argument, SSL_CERT_FILE names the CA of the server's certificate, which names
 -- localhost only. With "untrusted", it names another CA.
+local socket = require("socket")
 local transport = require("crisium.transport")
 local rpc_client = require("crisium.rpc")
 local websocket = require("crisium.websocket")
@@ -44,4 +45,23 @@ subscription.websocket.tcp:close()
 
 -- The certificate names localhost, not its address.
 assert_refused("https://127.0.0.1:" .. port, "the certificate of 127.0.0.1 does not name it")
+
+-- A node that stops answering fails a request after the timeout of the client, during the TLS handshake and
+-- after it. Each client here waits up to 1 second.
+local function assert_times_out(message, f, ...)
+    local start = socket.gettime()
+    local ok, err = pcall(f, ...)
+    assert(not ok and tostring(err):find(message, 1, true), "the client did not time out: " .. tostring(err))
+    assert(socket.gettime() - start < 5, "the client waited past its timeout")
+end
+local function request(url, method)
+    local client = rpc_client.new(url, 1)
+    return client:rpc(method)
+end
+local silent_server = assert(socket.bind("127.0.0.1", 0))
+local silent_url = "localhost:" .. select(2, silent_server:getsockname())
+-- The connection waits in the listen queue, so no one answers the handshake
+assert_times_out("TLS handshake with localhost", request, "https://" .. silent_url, "eth_chainId")
+silent_server:close()
+assert_times_out("RPC HTTP failure", request, "https://localhost:" .. port, "test_silence")
 print("crisium reaches a node over TLS whose certificate names its host and comes from a trusted CA.")
