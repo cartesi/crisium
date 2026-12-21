@@ -2333,7 +2333,17 @@ if arg[1] then
         fs.write_file(old_state, state_path)
         local code, message = catch_fatal(new_stored_player, dapp_contract, "old layout", epoch_directory)
         fs.write_file(state, state_path)
-        assert(code == errors.EXIT_STATE_ERROR and message:find("unsupported epoch state version", 1, true), message)
+        assert(
+            code == errors.EXIT_STATE_ERROR
+                and message:find(
+                    "epoch directory "
+                        .. epoch_directory
+                        .. " has state version 7, and this crisium reads only version 8",
+                    1,
+                    true
+                ),
+            message
+        )
         -- Reopening a directory for another initial machine fails and leaves the directory untouched.
         local other_contract = {
             initial_state_hash = cartesi.keccak256("other initial machine"),

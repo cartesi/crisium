@@ -1804,6 +1804,9 @@ local function is_epoch_file(name)
     return name:find(".tmp.", 1, true) ~= nil
 end
 
+-- The version of the layout of epoch directories, which state.json records
+local EPOCH_STATE_VERSION = 8
+
 -- state.json keeps the sealed epoch's outputs Merkle root proof inline.
 local EPOCH_STATE_SCHEMAS = {
     EpochState = { outputs_merkle_root_proof = "OutputsMerkleRootProof", uarch_claims = "UarchClaims" },
@@ -1821,7 +1824,7 @@ local EPOCH_STATE_SCHEMAS = {
 -- The text of state.json for the player's fields, with the files that hold the large ones.
 local function encode_epoch_state(self, root_hash, files, pad_bundle)
     local state = {
-        version = 8,
+        version = EPOCH_STATE_VERSION,
         input_count = self.input_count,
         output_count = self.output_count,
         root_hash = cartesi.tohex(root_hash),
@@ -2157,7 +2160,16 @@ local function reopen_epoch_directory(self, state_text)
     local directory = self.epoch_directory
     local driver = self.driver
     local state = cartesi.fromjson(state_text, "EpochState", EPOCH_STATE_SCHEMAS)
-    fatal_assert(errors.EXIT_STATE_ERROR, state.version == 8, "unsupported epoch state version")
+    fatal_assert(
+        errors.EXIT_STATE_ERROR,
+        state.version == EPOCH_STATE_VERSION,
+        string.format(
+            "epoch directory %s has state version %s, and this crisium reads only version %d",
+            directory,
+            tostring(state.version),
+            EPOCH_STATE_VERSION
+        )
+    )
     -- An epoch without an outputs frontier records no initial outputs Merkle root
     local initial_outputs_merkle_root = self.previous_outputs_frontier
         and cartesi.tohex(hash_tree.frontier_get_root_hash(self.previous_outputs_frontier))
