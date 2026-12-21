@@ -987,32 +987,41 @@ local function send_status(status)
     end
 end
 
--- How long crisium waits for the request of a health check that connected
+-- How long crisium waits for the whole request of a health check that connected
 local HEALTH_CHECK_REQUEST_TIMEOUT = 1
 
+-- The next line of a health check's request, or nil once the client left or the request's deadline passed
+local function receive_health_check_line(connection, deadline)
+    connection:settimeout(math.max(0, deadline - gettime()), "t")
+    return connection:receive("*l")
+end
+
 -- Answers every health check waiting, then closes its connection. /livez answers 200, and other requests 404.
+-- The request must arrive whole within its timeout, so that a slow client does not hold up crisium.
 local function serve_health_checks()
     while health_server do
         local connection = health_server:accept()
         if not connection then
             return
         end
-        connection:settimeout(HEALTH_CHECK_REQUEST_TIMEOUT)
-        local line = connection:receive("*l")
+        local deadline = gettime() + HEALTH_CHECK_REQUEST_TIMEOUT
+        local line = receive_health_check_line(connection, deadline)
         local path = line and line:match("^GET (%S+) HTTP/1%.%d$")
         -- The headers are read and ignored
         while line and line ~= "" do
-            line = connection:receive("*l")
+            line = receive_health_check_line(connection, deadline)
         end
-        local status = path == "/livez" and "200 OK" or "404 Not Found"
-        -- A client that left gets no answer
-        connection:send(table.concat({
-            "HTTP/1.1 " .. status,
-            "Content-Length: 0",
-            "Connection: close",
-            "",
-            "",
-        }, "\r\n"))
+        -- A request that did not arrive whole gets no answer
+        if line then
+            local status = path == "/livez" and "200 OK" or "404 Not Found"
+            connection:send(table.concat({
+                "HTTP/1.1 " .. status,
+                "Content-Length: 0",
+                "Connection: close",
+                "",
+                "",
+            }, "\r\n"))
+        end
         connection:close()
     end
 end

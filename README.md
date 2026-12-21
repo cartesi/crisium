@@ -95,7 +95,8 @@ With `--health-check-address=HOST:PORT`, crisium answers health checks over HTTP
 that crisium's loop is still turning. crisium answers between its turns. A machine run pauses for that about every
 five seconds, but storing a machine or building a proof does not, and before crisium follows the chain it may spend
 minutes storing the first checkpoint. Give a probe a timeout longer than that, or a startup grace period, so that it does not kill a
-crisium that is computing.
+crisium that is computing. A health check whose whole request does not arrive within a second is closed without an
+answer.
 
 `--rpc` takes an `http://` or `https://` URL, and `--ws` a `ws://` or `wss://` URL. Without them, crisium reads the
 URLs from `CRISIUM_RPC` and `CRISIUM_WS`. A URL that carries a provider's API key belongs there, since every user of

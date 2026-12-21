@@ -281,13 +281,39 @@ end
 -- Only the demo mines, so the tip stays put while it waits
 local STATUS_TIMEOUT = 600
 
--- A player answers /livez with 200, and an unknown path with 404. The sentinel, which no drill stops, is
--- checked once, when every player first follows the chain. It answers between its turns, so a check that times
--- out is repeated.
+-- How often the slow health check sends another header line, much more often than the player's timeout for the
+-- whole request
+local SLOW_HEADER_INTERVAL = 0.2
+
+-- A player drops a health check whose request does not arrive whole in time, without an answer, however often
+-- its lines arrive
+local function check_slow_health_check(player, deadline)
+    local client = assert(socket.connect("127.0.0.1", player.port))
+    client:settimeout(SLOW_HEADER_INTERVAL)
+    assert(client:send("GET /livez HTTP/1.1\r\n"))
+    local count, err = 0, "timeout"
+    while err == "timeout" do
+        assert(socket.gettime() < deadline, "the sentinel does not drop a slow health check")
+        count = count + 1
+        local answer
+        if client:send("X-Slow: " .. count .. "\r\n") then
+            answer, err = client:receive(1)
+        else
+            err = "closed"
+        end
+        assert(not answer, "the sentinel answered a health check that did not arrive whole")
+    end
+    client:close()
+end
+
+-- A player answers /livez with 200, and an unknown path with 404, and drops a slow health check. The sentinel,
+-- which no drill stops, is checked once, when every player first follows the chain. It answers between its
+-- turns, so a check that times out is repeated.
 local health_paths_checked = false
 local function check_health_paths()
     local sentinel = players[#players]
     local deadline = socket.gettime() + STATUS_TIMEOUT
+    check_slow_health_check(sentinel, deadline)
     for path, expected in pairs({ ["/livez"] = 200, ["/unknown"] = 404 }) do
         local code = check_health(sentinel, path)
         while not code do
