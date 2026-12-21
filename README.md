@@ -109,7 +109,9 @@ anomaly occurred, such as `at epoch 7, input 1042: ...`, and what happened. With
 the function the Lua module `MODULE` returns with each anomaly instead: a table with its `kind`, `label`, `epoch_number`
 and `message`, the `input_index` or `tournament` where it occurred, if any, and the fields of its kind, which
 [doc/design.md](doc/design.md#anomalies) lists. The handler runs inside crisium's pass, so it must return quickly and
-hand slow work, such as alerting someone, to another process.
+hand slow work, such as alerting someone, to another process. After a long stop, a relaunched crisium has the inputs
+that arrived meanwhile to run, and reports `falling_behind_inputs` once if running them takes more than
+`--backlog-blocks` blocks. That report is expected, and crisium catches up.
 
 With `--output-handler=MODULE`, crisium calls the function the Lua module `MODULE` returns with each output of each
 accepted input, so a deployment can apply its own rules to them, such as limits on the tokens a voucher transfers. The
