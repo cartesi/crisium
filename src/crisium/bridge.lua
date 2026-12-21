@@ -135,10 +135,11 @@ local function holds(self, address, root)
 end
 
 -- The block at which the epoch's seal became final: the seal's block plus the finality lag, the blocks between
--- the tip and the finalized block. A validator that waits for finality computes its root claim from then on.
+-- the tip and the finalized block. A validator that waits for finality computes its root claim from then on. It is
+-- nil when the node does not give the finalized block yet.
 local function get_final_seal_block(self)
     local finalized, _, tip = self.chain:head("finalized")
-    return self.seal_block + tip - finalized
+    return finalized and self.seal_block + tip - finalized
 end
 
 -- The blocks a validator has to submit its root claim, or a sentry its claim, once the seal is final. The claim
@@ -188,6 +189,10 @@ end
 
 function methods:observe()
     local head, hash, tip, tip_hash, parent_hash = self.chain:head(self.observation_policy)
+    -- A head the node does not give yet rejects the observation, and so does the retirement policy's head below
+    if not head then
+        return nil
+    end
     if self.seal_block then
         assert(self.chain:is_canonical(self.seal_block, self.seal_hash), "stable epoch seal was reorganized")
     end
@@ -201,7 +206,13 @@ function methods:observe()
     -- A child whose parent match was deleted is finished, and so is every tournament under it. Once the
     -- deletion is as irreversible as the inputs, a bridge stops fetching the child, unless the player holds
     -- one of the match's commitments.
-    local irreversible = self.retirement_policy and self.chain:head(self.retirement_policy)
+    local irreversible
+    if self.retirement_policy then
+        irreversible = self.chain:head(self.retirement_policy)
+        if not irreversible then
+            return nil
+        end
+    end
     local fetched, finished, logs, contexts, order = {}, {}, {}, {}, {}
     -- Each round fetches the tournaments the previous one announced, in one request
     while #addresses > 0 do
@@ -311,6 +322,9 @@ function methods:observe()
     local final_seal_block, sentry_overdue_block, missing
     if self.sentinel then
         final_seal_block = get_final_seal_block(self)
+        if not final_seal_block then
+            return nil
+        end
         sentry_overdue_block = final_seal_block + get_root_claim_budget(self)
         -- The claims are read at the observed head, so they are overdue once it is past their budget
         if not settled and head >= sentry_overdue_block then

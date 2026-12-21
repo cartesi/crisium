@@ -119,6 +119,9 @@ function M.policy(value)
     return value
 end
 
+-- The block the policy observes, its hash, the tip, the tip's hash, and the observed block's parent hash. The
+-- tip and the observed block come from two requests, and a provider that spreads them over nodes that lag one
+-- another can answer safe or finalized with a block past the tip. The head is then nil, and a later read gives it.
 function methods:head(policy)
     local tip = assert(self:rpc("eth_getBlockByNumber", { "latest", false }))
     assert(tip ~= json.null, "latest block unavailable")
@@ -130,8 +133,11 @@ function methods:head(policy)
         block = assert(self:rpc("eth_getBlockByNumber", { selector, false }))
         assert(block ~= json.null, "observation block unavailable: " .. selector)
     end
-    assert(tonumber(block.number) <= number, "observation block is ahead of sampled tip")
-    return assert(tonumber(block.number)), assert(block.hash), number, assert(tip.hash), block.parentHash
+    local observed = assert(tonumber(block.number))
+    if observed > number then
+        return nil
+    end
+    return observed, assert(block.hash), number, assert(tip.hash), block.parentHash
 end
 
 function methods:is_canonical(number, hash)

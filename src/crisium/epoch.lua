@@ -106,6 +106,9 @@ function methods:poll()
         return self.dispute
     end
     local head, hash, tip, _, parent_hash = self.chain:head(self.input_policy)
+    if not head then
+        return nil
+    end
     -- Logs come from the history, which fetches only the blocks it has not seen. A rejected
     -- observation resets it, so the next one fetches everything again.
     local history = self.history

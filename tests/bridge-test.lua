@@ -393,6 +393,27 @@ do
     assert(status == 200 and data == "{}" and closing, "a closing connection was not noticed")
 end
 
+-- A node can answer a tag with a block past the tip it answered first, when its provider spreads the requests
+-- over nodes that lag one another. Such a head is not given, and the next read gives it once the answers agree.
+do
+    local chain = rpc_client.new("http://unused")
+    local blocks = {
+        latest = { number = "0x64", hash = "0xaa", parentHash = "0xa9" },
+        finalized = { number = "0x65", hash = "0xbb", parentHash = "0xba" },
+    }
+    function chain.rpc(_, method, params)
+        assert(method == "eth_getBlockByNumber")
+        return blocks[params[1]]
+    end
+    assert(chain:head("finalized") == nil, "a head past the tip was given")
+    blocks.latest = { number = "0x66", hash = "0xcc", parentHash = "0xbb" }
+    local head, head_hash, tip, tip_hash, parent_hash = chain:head("finalized")
+    assert(
+        head == 0x65 and head_hash == "0xbb" and tip == 0x66 and tip_hash == "0xcc" and parent_hash == "0xba",
+        "a head behind the tip was not given"
+    )
+end
+
 -- Shell arguments are data even when they contain substitutions or quotes.
 local argument = "dollar $HOME ; quote ' and $(exit 42)"
 assert(command.run({ "sh", "-c", 'printf "%s" "$1"', "--", argument }) == argument)
@@ -878,6 +899,13 @@ seal.removed = true
 reader.history:reset()
 assert(not reader:observe(), "removed log was accepted")
 seal.removed = nil
+-- An observation whose head the node does not give yet is rejected
+do
+    local head = reader.chain.head
+    reader.chain.head = function() end
+    assert(not reader:observe(), "an observation without a head was accepted")
+    reader.chain.head = head
+end
 reader.history:reset()
 assert(not pcall(reader.observe, reader), "malformed log was accepted")
 seal.removed = false
@@ -941,6 +969,7 @@ do
     announce("root", 4, "0x0", "undone", "recent")
     delete(6, "0x0", "undone")
     local requested = {}
+    local retirement_head = 5
     local args = {
         geometry = geometry,
         budgets = budgets,
@@ -949,7 +978,7 @@ do
             -- The observation head is block 8, and the retirement policy's head is block 5
             head = function(_, policy)
                 if policy == 3 then
-                    return 5
+                    return retirement_head
                 end
                 return 8, "head", 9, "tip"
             end,
@@ -998,6 +1027,10 @@ do
     requested = {}
     view = assert(pruning:observe())
     assert(requested.finished and requested.grandchild and not view.contexts.finished.finished)
+    -- Without the retirement policy's head, the observation is rejected
+    retirement_head = nil
+    assert(not pruning:observe(), "an observation without the retirement policy's head was accepted")
+    retirement_head = 5
     args.retirement_policy = nil
     requested = {}
     view = assert(bridge.new_observer(args):observe())
@@ -1240,6 +1273,16 @@ do
     end
     session.history:reset()
     assert(not pcall(session.poll, session), "an applied input missing below the head was accepted")
+end
+-- A head the node does not give yet delivers nothing, and the next poll reads it again
+do
+    local session, calls, append, input_event = accumulating(1)
+    append("inputbox", 0, input_event(3))
+    session.chain.head = function() end
+    assert(not session:poll() and #calls == 0, "an input was delivered without a head")
+    session.chain.head = nil
+    session:poll()
+    assert(#calls == 1, "the input was not delivered once the head was given")
 end
 -- The backlog counts the blocks since the listener delivered the oldest pending input, not since its log, and
 -- reaching --backlog-blocks (64 by default) is reported once each time it starts.
@@ -3277,6 +3320,10 @@ do
         local chain = {
             head = function(_, policy)
                 if policy == "finalized" then
+                    -- A node that answers the finalized block past the tip gives no head
+                    if state.finalized_past_tip then
+                        return nil
+                    end
                     local finalized = state.tip - state.lag
                     return finalized, "block" .. finalized .. state.branch, state.tip, "tip"
                 end
@@ -3398,6 +3445,10 @@ do
         return monitor, anomalies
     end
     local monitor, anomalies = new_monitor()
+    -- Without the finality lag, the observation is rejected and read again at the next pass
+    state.finalized_past_tip = true
+    assert(not monitor:observe(), "an observation without the finality lag was accepted")
+    state.finalized_past_tip = nil
     local _, _, next_block = monitor:watch()
     -- The seal at block 1 became final at block 15, so the claims are overdue once the observed head, 4 blocks
     -- behind the tip, reaches block 15 + 2 + 1

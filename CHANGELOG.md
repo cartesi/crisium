@@ -76,6 +76,8 @@ the crisium of machine-emulator v0.23.0.
 - Fixed a settled epoch being retired while one of its transactions could still be reopened by a reorganization,
   where it would block the moves of the live epochs
 - Fixed crisium stopping when the tip moves back under a numeric `--input-policy` past an input it already delivered
+- Fixed crisium stopping when the node answers `safe` or `finalized` with a block past the tip it answered just
+  before, as a provider whose nodes lag one another can. crisium reads both again at its next pass
 - Fixed a transaction being discarded whenever a block arrived while it was signed, so that with fast blocks nothing
   was published
 - Fixed crisium missing the inputs added before the consensus existed, which epoch 0 takes, and the inputs a seal
